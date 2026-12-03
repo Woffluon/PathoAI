@@ -1,26 +1,25 @@
 # Quickstart Guide
 
-This guide walks you through installing and running PathoAI in various environments.
+This guide covers local installation, Docker deployment, configuration, and running PathoAI.
 
 ## Prerequisites
 
-- Python 3.10 or higher
-- Git (for cloning the repository)
-- 4GB+ RAM (8GB recommended)
-- Optional: Docker for containerized deployment
+- Python 3.10 or higher (`requires-python = ">=3.10"` in `pyproject.toml`)
+- Git and Git LFS (`.gitattributes` tracks `.keras`, `.zip`, and `.mp4` files with LFS)
+- Optional: Docker and Docker Compose
 
 ## Installation Methods
 
 ### Method 1: Local Installation with pip
 
-**Step 1: Clone the repository**
+1. Clone the repository:
 
 ```bash
 git clone https://github.com/Woffluon/PathoAI.git
 cd PathoAI
 ```
 
-**Step 2: Create a virtual environment (recommended)**
+2. Create and activate a virtual environment:
 
 ```bash
 # Windows
@@ -32,272 +31,221 @@ python3 -m venv venv
 source venv/bin/activate
 ```
 
-**Step 3: Install dependencies**
+3. Install Python dependencies:
 
 ```bash
 pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-**Step 4: Download model files**
+If you want to omit optional Sentry error tracking (`sentry-sdk`), install `requirements/base.txt` instead of `requirements.txt`.
 
-The application requires two pre-trained models:
-- `efficientnetv2s_classification.keras` (198 MB)
-- `cianet_segmentation.keras` (150 MB)
+On Debian/Ubuntu Linux systems, OpenCV requires the system libraries listed in [packages.txt](../packages.txt):
 
-Place these files in the `models/` directory. If using Git LFS:
+```bash
+sudo apt-get update && sudo apt-get install -y ffmpeg libsm6 libxext6 libglib2.0-0 libgl1
+```
+
+4. Ensure model files are present in `models/`:
+
+`config/settings.py` expects two Keras model files at runtime:
+
+- `models/efficientnetv2s_classification.keras`
+- `models/cianet_segmentation.keras`
+
+If your Git remote stores these weights in Git LFS, pull them before starting the app:
 
 ```bash
 git lfs pull
 ```
 
-**Step 5: Run the application**
+At startup, `check_and_download_models()` in `app.py` creates `models/` if missing and verifies that both files exist on disk. It does not download missing weights automatically.
+
+5. Run the application:
 
 ```bash
 streamlit run app.py
 ```
 
-The application will open in your browser at `http://localhost:8501`.
+By default, `.streamlit/config.toml` binds Streamlit to `0.0.0.0:8501`, so the dashboard is available at `http://localhost:8501`. On startup, `app.py` also launches a Flask Prometheus metrics server on port `9090` (`http://localhost:9090/metrics`).
 
 ### Method 2: Docker Deployment
 
-**Step 1: Build the Docker image**
+1. Build the Docker image:
 
 ```bash
-# Using the build script (recommended)
+# Using the build script (pulls Git LFS files and sets OCI metadata build args)
 bash build.sh
 
 # Or manually
 docker build -t pathoai:latest .
 ```
 
-**Step 2: Run the container**
+Note on `Dockerfile` model filenames: `Dockerfile` checks at build time for `models/effnetv2s_best.keras` and `models/cia_net_final_sota.keras` (larger than 1024 bytes), whereas `config/settings.py` loads `models/efficientnetv2s_classification.keras` and `models/cianet_segmentation.keras` at runtime. Both sets of names are currently out of sync between `Dockerfile` and `config/settings.py`. Also note that `Dockerfile` installs `requirements/base.txt` and `requirements/production.txt`, which does not include `sentry-sdk`.
+
+2. Run the container:
 
 ```bash
 docker run -p 7860:7860 pathoai:latest
 ```
 
-Access the application at `http://localhost:7860`.
+Access the application at `http://localhost:7860`. The container runs as non-root user `pathoai` (UID `1000`), sets `PORT=7860`, `DEBUG=false`, `LOG_LEVEL=WARNING`, and `TMPDIR=/tmp/pathoai`, and runs a health check against `http://localhost:7860/_stcore/health`. To expose the Prometheus `/metrics` endpoint from the container, also publish port `9090` (`-p 9090:9090`).
 
-**Step 3: Run with monitoring (optional)**
+3. Optional monitoring stack:
 
 ```bash
-docker-compose -f docker-compose.monitoring.yml up -d
+docker compose -f docker-compose.monitoring.yml up -d
 ```
 
-This starts PathoAI with Prometheus (port 9091) and Grafana (port 3000) for monitoring.
+`docker-compose.monitoring.yml` starts Prometheus (`http://localhost:9091`, mapped to container port `9090`) and Grafana (`http://localhost:3000`, default admin password `admin`). It does not start the PathoAI app container itself.
+
+Note the following setup details in `docker-compose.monitoring.yml` and `prometheus.yml`:
+
+- `prometheus.yml` scrapes `pathoai:9090` on the `monitoring` Docker network, so your PathoAI container must be attached to that network with container name or alias `pathoai`.
+- `docker-compose.monitoring.yml` mounts `./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro`, though `./grafana/dashboards` is not currently present in the repository.
+- `prometheus-alerts.yml` defines Prometheus alert rules, but it is not referenced in `prometheus.yml` or mounted in `docker-compose.monitoring.yml` by default.
 
 ### Method 3: Hugging Face Spaces
 
-PathoAI can be deployed directly to Hugging Face Spaces:
+For Streamlit-based deployments such as Hugging Face Spaces:
 
-1. Fork the repository
-2. Create a new Space on Hugging Face
-3. Connect your repository
-4. Set the SDK to "Streamlit"
-5. Deploy
+- `packages.txt` provides the required Debian packages (`ffmpeg`, `libsm6`, `libxext6`, `libglib2.0-0`, `libgl1`).
+- `.streamlit/config.toml` configures `port = 8501`, `address = "0.0.0.0"`, `headless = true`, `enableCORS = false`, `enableXsrfProtection = true`, `maxUploadSize = 50`, and `gatherUsageStats = false`.
+- `.streamlit/secrets.toml.example` provides a template for secret keys, though `config/settings.py` and `core/memory/config.py` read configuration from OS environment variables (`os.getenv`) rather than `st.secrets`.
 
 ## Configuration
 
-### Environment Variables
+PathoAI does not bundle `python-dotenv` or automatically parse `.env` files. Export variables in your shell, source your `.env` file, or pass `--env-file .env` to `docker run`.
 
-Create a `.env` file from the template:
+### Application and Logging Variables (`config/settings.py`)
 
-```bash
-cp .env.example .env
-```
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LOG_LEVEL` | `INFO` | Console log threshold (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_JSON_FORMAT` | `false` | Set to `true` to emit single-line JSON logs via `JSONFormatter` |
+| `LOG_DIR` | `/tmp/pathoai` (if `/tmp` exists) or `./logs` | Directory for `app.log`, `error.log`, and `audit.log` |
+| `DEBUG` | `false` | Sets `Config.DEBUG_MODE`; shows full tracebacks in the UI on analysis errors |
+| `SENTRY_DSN` | Unset | Sentry DSN; initializes Sentry when `sentry-sdk` is installed |
+| `SENTRY_ENVIRONMENT` | `production` | Sentry environment tag |
 
-Key configuration options:
+### Memory Management Variables (`core/memory/config.py`)
 
-```bash
-# Logging
-LOG_LEVEL=INFO                    # DEBUG, INFO, WARNING, ERROR, CRITICAL
-LOG_JSON_FORMAT=false             # Enable structured JSON logging
-LOG_DIR=/var/log/pathoai          # Log directory path
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MODEL_CACHE_SIZE` | `2` | Maximum number of models kept in the `ModelManager` LRU cache |
+| `SESSION_TIMEOUT_MIN` | `30` | Inactive session timeout in minutes for `SessionManager` |
+| `MAX_SESSION_MEMORY_GB` | `10.0` | Maximum total memory across sessions in GB |
+| `MEMORY_WARNING_THRESHOLD` | `90.0` | System memory usage percentage that triggers warnings (`0 < value <= 100`) |
+| `ENABLE_MEMORY_PROFILING` | `false` | Enable detailed memory profiling (`true` or `false`) |
+| `GC_AGGRESSIVENESS` | `moderate` | Garbage collection mode (`low`, `moderate`, or `high`) |
+| `MMAP_THRESHOLD_PIXELS` | `4000000` | Pixel count threshold for memory-mapped file loading |
+| `TILE_SIZE_HEIGHT` | `512` | Tile height in pixels for large-image processing |
+| `TILE_SIZE_WIDTH` | `512` | Tile width in pixels for large-image processing |
+| `TILE_OVERLAP` | `64` | Overlap between tiles in pixels |
+| `ENABLE_COMPRESSION` | `false` | Compress image data stored in `SessionManager` (`true` or `false`) |
+| `MONITORING_INTERVAL_SEC` | `1.0` | Background memory sampling interval in seconds |
+| `MAX_PEAK_MEMORY_GB` | `1.5` | Target maximum peak memory per operation in GB |
+| `EMERGENCY_CLEANUP_THRESHOLD_MB` | `500.0` | Available memory threshold in MB that triggers emergency cleanup |
 
-# Application
-PORT=7860                         # Application port
-SESSION_TIMEOUT_SECONDS=1800      # Session timeout (30 minutes)
-DEBUG=false                       # Debug mode (NEVER use in production)
+### Notes on `.env.example`
 
-# Memory Management
-MAX_MEMORY_PERCENT=85             # Memory cleanup threshold
-MAX_SESSION_MEMORY_GB=2.0         # Per-session memory limit
-SESSION_TIMEOUT_MINUTES=30        # Session timeout
-AGGRESSIVE_GC=false               # Aggressive garbage collection
+`.env.example` includes several keys that are currently hardcoded or ignored in Python code:
 
-# Security
-MAX_FILE_SIZE=52428800            # Max upload size (50 MB)
-MAX_PIXELS=100000000              # Max image pixels (100 megapixels)
-ALLOWED_ORIGINS=https://huggingface.co,http://localhost:8501
-
-# Monitoring
-METRICS_PORT=9090                 # Prometheus metrics port
-ENABLE_METRICS=true               # Enable Prometheus metrics
-
-# Error Tracking (optional)
-SENTRY_DSN=                       # Sentry DSN for error tracking
-SENTRY_ENVIRONMENT=production     # Environment name
-```
-
-### Model Paths
-
-By default, models are loaded from the `models/` directory. You can override paths:
-
-```bash
-MODEL_DIR=./models
-CLS_MODEL_PATH=./models/efficientnetv2s_classification.keras
-SEG_MODEL_PATH=./models/cianet_segmentation.keras
-```
+- `MODEL_DIR`, `CLS_MODEL_PATH`, and `SEG_MODEL_PATH`: `config/settings.py` hardcodes `MODEL_DIR = <repo>/models`, `efficientnetv2s_classification.keras`, and `cianet_segmentation.keras` without calling `os.getenv`, while `.env.example` lists `effnetv2s_best.keras` and `cia_net_final_sota.keras`.
+- `SESSION_TIMEOUT_SECONDS` and `SESSION_TIMEOUT_MINUTES`: `Config.SESSION_TIMEOUT_SECONDS` is hardcoded to `1800`, and `MemoryConfig.from_env()` reads `SESSION_TIMEOUT_MIN` (not `SESSION_TIMEOUT_MINUTES`).
+- `MAX_MEMORY_PERCENT`, `AGGRESSIVE_GC`, `MAX_FILE_SIZE`, `MAX_PIXELS`, `ALLOWED_ORIGINS`, `METRICS_PORT`, and `ENABLE_METRICS`: not read via `os.getenv` in Python (`app.py` always calls `start_metrics_server(port=9090)`).
+- `PORT`: set in `Dockerfile` ENV, while the Docker `CMD` passes `--server.port=7860` explicitly.
 
 ## Usage
 
-### Basic Workflow
+The Streamlit UI labels are in Turkish:
 
-1. **Upload an image**: Click "Browse files" and select a histopathology image (PNG, JPEG, or TIFF)
-2. **Choose analysis mode**: Select "Classification", "Segmentation", or "Both"
-3. **Run analysis**: Click "Run Analysis" to process the image
-4. **Review results**: View classification predictions, Grad-CAM heatmaps, and segmentation masks
-5. **Download report**: Click "Download PDF Report" to save findings
+1. Upload a histopathology image under `Dijital Lam Görüntüsü Yükle` (`png`, `jpg`, `jpeg`, or `tif`).
+2. Adjust sidebar settings if needed:
+   - `Mikron/Piksel Oranı` (`0.01` to `2.00`, default `0.25` µm/px)
+   - `Boya Normalizasyonu (Macenko)` (default enabled)
+   - `Grad-CAM Isı Haritası` (default enabled)
+3. Click `Klinik Analizi Başlat`. Both tissue classification and nucleus segmentation run together in parallel (falling back to sequential execution if parallel inference fails).
+4. Review the predicted tissue class (`Benign (Normal Doku)`, `Adenocarcinoma (Akciğer Kanseri Tip 1)`, or `Squamous Cell Carcinoma (Akciğer Kanseri Tip 2)`), Grad-CAM overlay, segmentation masks, and morphometric statistics.
+5. Click `PDF Rapor Oluştur`, then `Raporu İndir` to save the PDF report.
 
-### Supported Image Formats
+### Image Validation Limits
 
-- **PNG**: Lossless compression, recommended
-- **JPEG**: Lossy compression, acceptable
-- **TIFF**: Multi-page support, large files
+Enforced by `Config` and `ImageValidator.validate_image`:
 
-### Image Requirements
-
-- **Maximum file size**: 50 MB
-- **Maximum dimensions**: 10,000 x 10,000 pixels (100 megapixels)
-- **Color space**: RGB (3 channels)
-- **Bit depth**: 8-bit per channel
-
-### Analysis Modes
-
-**Classification Only**
-- Predicts tissue type (Benign, Adenocarcinoma, Squamous Cell Carcinoma)
-- Generates Grad-CAM heatmap for interpretability
-- Provides confidence scores
-
-**Segmentation Only**
-- Detects and segments cell nuclei
-- Calculates morphometric features (area, perimeter, circularity)
-- Computes cell density and spatial distribution
-
-**Both (Parallel)**
-- Runs classification and segmentation simultaneously
-- Faster than sequential processing
-- Requires more memory
+- Maximum file size: 50 MB (`Config.MAX_FILE_SIZE = 52428800`, matching `.streamlit/config.toml` `maxUploadSize = 50`)
+- Maximum pixel count: 100,000,000 pixels (`Config.MAX_PIXELS`)
+- Accepted formats: `PNG`, `JPEG`, `TIFF` (images are converted to RGB, stripping EXIF metadata)
 
 ## Common Runtime Flags
 
-### Streamlit Configuration
+### Streamlit CLI Overrides
 
 ```bash
 # Custom port
 streamlit run app.py --server.port=8080
 
-# Custom address
+# Custom bind address
 streamlit run app.py --server.address=0.0.0.0
 
-# Disable CORS
-streamlit run app.py --server.enableCORS=false
-
-# Increase upload limit
+# Override upload limit (MB)
 streamlit run app.py --server.maxUploadSize=100
 ```
 
 ### Docker Runtime Options
 
 ```bash
-# Mount custom model directory
+# Mount a host directory containing the expected .keras model files
 docker run -v /path/to/models:/app/models -p 7860:7860 pathoai:latest
 
-# Set environment variables
-docker run -e LOG_LEVEL=DEBUG -e DEBUG=true -p 7860:7860 pathoai:latest
+# Pass environment variables or an env file
+docker run --env-file .env -p 7860:7860 -p 9090:9090 pathoai:latest
 
-# Limit memory
+# Set container memory limit
 docker run --memory=4g -p 7860:7860 pathoai:latest
 
-# Enable GPU
+# Enable GPU access
 docker run --gpus all -p 7860:7860 pathoai:latest
 ```
 
 ## Troubleshooting
 
-### Model Loading Errors
+### Missing Model Files
 
-**Problem**: `ModelNotFoundError: Model 'classification' not found`
-
-**Solution**: Ensure model files are in the `models/` directory and not Git LFS pointers:
+If `models/efficientnetv2s_classification.keras` or `models/cianet_segmentation.keras` is missing, `app.py` displays `Kritik Hata: Yapay zeka modelleri bulunamadı` and stops. If models are tracked in Git LFS, check their file sizes (pointer files are smaller than 1 KB) and run `git lfs pull`:
 
 ```bash
-# Check file sizes
 ls -lh models/
-
-# Pull LFS files
 git lfs pull
 ```
 
-### Memory Issues
+### Insufficient Memory Errors
 
-**Problem**: `InsufficientMemoryError: required 1500 MB, available 800 MB`
-
-**Solution**: Reduce image resolution or increase available memory:
+If `MemoryMonitor` or `ModelManager` raises `InsufficientMemoryError`, lower the input image resolution, raise the container memory limit, or tune memory environment variables:
 
 ```bash
-# Increase Docker memory limit
-docker run --memory=8g -p 7860:7860 pathoai:latest
-
-# Enable aggressive garbage collection
-export AGGRESSIVE_GC=true
+export GC_AGGRESSIVENESS=high
+export MODEL_CACHE_SIZE=1
 ```
 
 ### Port Already in Use
 
-**Problem**: `OSError: [Errno 98] Address already in use`
-
-**Solution**: Use a different port:
+If port `8501` is occupied, pass a different port to Streamlit:
 
 ```bash
 streamlit run app.py --server.port=8502
 ```
 
-### Permission Denied (Logs)
+If port `9090` is occupied, `start_metrics_server()` logs a warning and the Streamlit app continues running without the `/metrics` server.
 
-**Problem**: `PermissionError: [Errno 13] Permission denied: '/var/log/pathoai'`
+### Log Directory Permissions
 
-**Solution**: The application automatically falls back to `./logs`. Ensure write permissions:
-
-```bash
-mkdir -p logs
-chmod 755 logs
-```
-
-## Performance Optimization
-
-### Memory Optimization
-
-- Enable lazy model loading: Models load on first use
-- Use memory-mapped file loading for large images
-- Enable automatic garbage collection after inference
-- Set session timeout to free unused resources
-
-### Inference Speed
-
-- Use GPU if available (10-50x faster)
-- Reduce image resolution for faster processing
-- Use parallel analysis mode for both classification and segmentation
-- Enable model caching (default: 2 models in LRU cache)
+If `LOG_DIR` is not writable (`PermissionError` or `OSError`), `Config.setup_logging()` falls back to `./logs` inside the repository directory, or to console-only logging if `./logs` also cannot be created.
 
 ## Next Steps
 
-- Read the [Architecture Overview](architecture.md) to understand system design
-- Explore the [API Reference](api/README.md) for programmatic usage
-- Check [Dependencies](dependencies.md) for library details
-- Review [Contributing Guidelines](contributing.md) to contribute
-
----
-
-*For issues or questions, visit [GitHub Issues](https://github.com/Woffluon/PathoAI/issues)*
+- [Architecture Overview](architecture.md)
+- [API Reference](api/README.md)
+- [Dependencies](dependencies.md)
+- [Contributing Guidelines](contributing.md)
+- [License](license.md)

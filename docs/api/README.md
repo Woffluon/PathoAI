@@ -1,237 +1,257 @@
 # API Reference
 
-This section provides detailed documentation for all public APIs in PathoAI.
+This section documents the public Python APIs in PathoAI.
+
+## Documentation Coverage
+
+Detailed API reference pages exist for the three main `core` processing subpackages:
+
+- [core.inference](core/inference.md): `InferenceEngine`, classification, segmentation, and CAM heatmap generation
+- [core.analysis](core/analysis.md): `ImageValidator` and `ImageProcessor` (preprocessing and postprocessing)
+- [core.memory](core/memory.md): `MemoryMonitor`, `MemoryMetrics`, `MemoryConfig`, `SessionManager`, `SessionData`, and `GarbageCollectionManager`
+
+Other packages and modules exist in the repository without dedicated Markdown pages yet. Their source files and public exports are indexed below.
 
 ## Module Organization
 
-PathoAI is organized into three main packages:
-
 ### Core Package (`core/`)
 
-The core package contains the main business logic for image analysis, model inference, and memory management.
+Top-level re-exports in `core/__init__.py` (`__all__`): `InferenceEngine`, `ImageProcessor`, `ImageValidator`, `MemoryMonitor`, `MemoryConfig`, `SessionManager`, `GarbageCollectionManager`, `ModelManager`, `PerformanceMetrics`, and the custom exceptions listed under `core/exceptions.py`.
 
-- [**inference**](core/inference.md): Model inference engine and prediction modules
-  - `InferenceEngine`: Unified interface for classification and segmentation
-  - `predict_classification()`: Tissue classification with Grad-CAM
-  - `predict_segmentation()`: Nucleus segmentation with probability maps
-  - `generate_gradcam()`: Grad-CAM heatmap generation
+#### Documented Subpackages
 
-- [**analysis**](core/analysis.md): Image preprocessing and postprocessing
-  - `ImageValidator`: Image validation and security checks
-  - `ImageProcessor`: Image preprocessing (resizing, normalization)
-  - `adaptive_watershed()`: Nucleus separation algorithm
-  - `calculate_morphometrics()`: Cell feature extraction
-  - `calculate_entropy()`: Uncertainty quantification
+- [core.inference](core/inference.md) (`core/inference/`)
+  - `InferenceEngine` (`core/inference/engine.py`, re-exported by `core.inference`): Inference wrapper with TensorFlow session cleanup and tile streaming
+  - `predict_classification()` (`core/inference/classifier.py`): Tissue classification into Benign, Adenocarcinoma, or Squamous Cell Carcinoma
+  - `generate_gradcam()` (`core/inference/classifier.py`): Class activation map generation with activation-based fallback
+  - `predict_segmentation()` (`core/inference/segmenter.py`): Nucleus and contour probability map prediction
 
-- [**memory**](core/memory.md): Memory management and session handling
-  - `MemoryMonitor`: Real-time memory usage tracking
-  - `MemoryConfig`: Memory management configuration
-  - `SessionManager`: User session lifecycle management
-  - `GarbageCollectionManager`: Automatic garbage collection
+- [core.analysis](core/analysis.md) (`core/analysis/`)
+  - `ImageValidator` (`core/analysis/preprocessing.py`, re-exported by `core.analysis`): Image byte validation and RGB conversion
+  - `ImageProcessor` (`core/analysis/__init__.py`): Unified class combining preprocessing (`core/analysis/preprocessing.py`) and postprocessing (`core/analysis/postprocessing.py`) static methods
 
-- [**models**](core/models.md): Model loading and caching
-  - `ModelManager`: Model lifecycle management with LRU cache
+- [core.memory](core/memory.md) (`core/memory/`)
+  - `MemoryMonitor`, `MemoryMetrics` (`core/memory/monitor.py`)
+  - `MemoryConfig`, `ConfigurationError` (`core/memory/config.py`)
+  - `SessionManager`, `SessionData` (`core/memory/session_manager.py`)
+  - `GarbageCollectionManager`, `GCThresholds`, `AggressivenessLevel` (`core/memory/gc_manager.py`)
 
-- [**exceptions**](core/exceptions.md): Custom exception hierarchy
-  - `PathoAIException`: Base exception class
-  - `InferenceError`: Model inference failures
-  - `ImageValidationError`: Image validation failures
-  - `MemoryManagementError`: Memory-related errors
+#### Undocumented Core Modules (Source Index)
 
-- [**performance_metrics**](core/performance_metrics.md): Performance tracking
-  - `PerformanceMetrics`: Timing and resource usage tracking
+- `core.models` (`core/models/manager.py`, no dedicated API page)
+  - `ModelManager`: Singleton model loader with lazy TensorFlow import, LRU cache, XLA JIT / mixed precision setup, and dummy-input warm-up
+  - `ModelContext`: Context manager returned by `ModelManager.get_model()`
+  - Local exceptions in `core/models/manager.py`: `MemoryManagementError`, `InsufficientMemoryError`, `ModelNotFoundError`, `ModelLoadError`
+
+- `core.exceptions` (`core/exceptions.py`, no dedicated API page)
+  - `PathoAIException`: Base exception for application errors
+  - Direct subclasses: `MemoryManagementError`, `ImageValidationError`, `ImageProcessingError`, `InferenceError`
+  - `MemoryManagementError` subclasses: `InsufficientMemoryError`, `EmergencyCleanupError`, `SessionExpiredError`, `ModelNotFoundError`, `ModelLoadError`, `ModelIntegrityError`, `ConfigurationError`
+
+- `core.defaults` (`core/defaults.py`, no dedicated API page)
+  - `MemoryManagementDefaults`, `DEFAULT_VALUES`: Default parameter values for model caching, image processing, sessions, monitoring, GC, and logging
+  - Helper functions: `get_default_value()`, `merge_with_defaults()`, `validate_parameter_value()`, `get_parameter_description()`
+
+- `core.performance_metrics` (`core/performance_metrics.py`, no dedicated API page)
+  - `PerformanceMetrics`: Dataclass tracking stage timings (`preprocessing_time`, `classification_time`, `segmentation_time`, `postprocessing_time`, `total_time`), memory (`peak_memory_mb`, `memory_delta_mb`), and flags (`cache_hit`, `parallel_execution`, `gradcam_enabled`), with `log_summary()` and `to_dict()`
+
+### Configuration Package (`config/`)
+
+No dedicated API page. Defined in `config/settings.py` and re-exported in `config/__init__.py`:
+
+- `Config`: Class-level constants for upload limits (`MAX_FILE_SIZE`, `MAX_PIXELS`, `ALLOWED_FORMATS`), model paths (`CLS_MODEL_PATH`, `SEG_MODEL_PATH`), checksums (`MODEL_CHECKSUMS`), thresholds (`NUC_THRESHOLD`, `CON_THRESHOLD`), logging (`setup_logging()`), and Sentry (`setup_sentry()`)
+- `JSONFormatter`: Structured JSON `logging.Formatter`
+- Security exceptions in `config/settings.py`: `SecurityError`, `ModelIntegrityError(SecurityError)`, `ImageValidationError(ValueError)`
 
 ### UI Package (`ui/`)
 
-The UI package contains Streamlit dashboard components and visualization utilities.
+No dedicated API page. Defined in `ui/dashboard.py` and re-exported in `ui/__init__.py`:
 
-- [**dashboard**](ui/dashboard.md): Streamlit UI components
-  - `render_header()`: Application header and branding
-  - `render_css()`: Custom CSS styling
-  - `render_classification_panel()`: Classification results display
-  - `render_segmentation_panel()`: Segmentation results display
-  - `render_metric_card()`: Metric card component
-  - `apply_heatmap_overlay()`: Heatmap visualization
-  - `get_disease_info()`: Disease information lookup
+- `render_header()`, `render_css()`
+- `render_classification_panel()`, `render_segmentation_panel()`, `render_metric_card()`
+- `apply_heatmap_overlay()`, `get_disease_info()`, `get_disease_info_cached()`
+
+### Outputs Package (`outputs/`)
+
+No dedicated API page. Defined in `outputs/report_generator.py` and re-exported in `outputs/__init__.py`:
+
+- `ReportGenerator`: Static `create_report()` method generating PDF reports
+- `PDFReport`: `FPDF` subclass with report header and footer layout
 
 ### Utils Package (`utils/`)
 
-The utils package provides cross-cutting utilities for logging, metrics, and auditing.
+No dedicated API page. Exported in `utils/__init__.py`:
 
-- [**audit_logger**](utils/audit_logger.md): Compliance-focused event logging
-  - `AuditLogger`: Audit event tracking
-
-- [**metrics**](utils/metrics.md): Prometheus metrics export
-  - `track_inference_time()`: Inference duration tracking
-  - `update_memory_metrics()`: Memory usage monitoring
-  - `start_metrics_server()`: Metrics HTTP server
-
-### Configuration (`config/`)
-
-- [**settings**](config/settings.md): Application configuration
-  - `Config`: Centralized configuration management
-  - `JSONFormatter`: Structured JSON logging
+- `AuditLogger` (`utils/audit_logger.py`): Static compliance logging methods (`log_image_upload()`, `log_analysis_start()`, `log_analysis_complete()`, `log_report_download()`)
+- `utils/metrics.py`: Prometheus metrics (`REQUEST_COUNT`, `INFERENCE_DURATION`, `ERROR_COUNT`, `MEMORY_USAGE`, `ACTIVE_SESSIONS`, `MODEL_PREDICTIONS`) and helpers (`track_inference_time()`, `update_memory_metrics()`, `start_metrics_server()`)
 
 ## Quick Reference
 
-### Common Tasks
+### Load Models and Run Inference
 
-**Load and run inference**:
 ```python
-from core import InferenceEngine
 import numpy as np
+from core import InferenceEngine, MemoryConfig, MemoryMonitor, ModelManager
+from core.inference.classifier import generate_gradcam, predict_classification
+from core.inference.segmenter import predict_segmentation
 
-# Initialize engine
-engine = InferenceEngine()
+config = MemoryConfig.from_env()
+config.model_paths = {
+    "classifier": "./models/efficientnetv2s_classification.keras",
+    "segmenter": "./models/cianet_segmentation.keras",
+}
+monitor = MemoryMonitor(config=config)
+manager = ModelManager.get_instance(config=config, memory_monitor=monitor)
+engine = InferenceEngine(model_manager=manager, memory_monitor=monitor)
+
+img = np.random.randint(0, 255, size=(512, 512, 3), dtype=np.uint8)
 
 # Classification
-img = np.random.rand(224, 224, 3).astype(np.float32)
-class_idx, confidence, tensor = engine.predict_classification(img)
+class_idx, cls_conf, img_tensor = predict_classification(img, engine=engine)
+
+# CAM heatmap
+with engine.model_manager.get_model("classifier") as model:
+    heatmap = generate_gradcam(img_tensor, class_idx, model)
 
 # Segmentation
-mask, prob_map = engine.predict_segmentation(img)
+nuc_prob, con_prob, seg_conf = predict_segmentation(img, engine=engine)
 ```
 
-**Validate and preprocess images**:
-```python
-from core.analysis import ImageValidator, ImageProcessor
+### Validate and Preprocess Images
 
-# Validate uploaded image
+```python
+import numpy as np
+from core.analysis import ImageProcessor, ImageValidator
+
+with open("sample.png", "rb") as f:
+    file_bytes = f.read()
+
 img = ImageValidator.validate_image(file_bytes)
+img_array = np.array(img)
 
-# Smart resize
 resized, scale = ImageProcessor.smart_resize(img_array, max_dim=2048)
-
-# Macenko normalization
-normalized = ImageProcessor.macenko_normalize(img_array)
+normalized = ImageProcessor.macenko_normalize(resized)
 ```
 
-**Monitor memory usage**:
-```python
-from core.memory import MemoryMonitor, MemoryConfig
+### Monitor Memory Usage
 
-# Initialize monitor
+```python
+from core.memory import MemoryConfig, MemoryMonitor
+
 config = MemoryConfig.from_env()
 monitor = MemoryMonitor(config)
 
-# Check available memory
 metrics = monitor.get_current_metrics()
-print(f"Memory usage: {metrics.percent_used}%")
+print(f"Process RSS: {metrics.rss_mb:.1f} MB ({metrics.percent:.1f}%)")
 
-# Check if operation is safe
 if monitor.check_memory_available(required_mb=1500):
-    # Proceed with operation
     pass
 ```
 
-**Manage sessions**:
+### Manage Sessions
+
 ```python
 from core.memory import SessionManager
 
-# Initialize manager
-manager = SessionManager(timeout_minutes=30)
+manager = SessionManager(timeout_minutes=30, max_total_memory_gb=2.0)
 
-# Create session
-session_id = manager.create_session()
+manager.store_result("session_1", "diagnosis", "Benign")
+value = manager.get_result("session_1", "diagnosis")
 
-# Store data
-manager.update_session(session_id, uploaded_image=img)
-
-# Cleanup inactive sessions
 cleaned = manager.cleanup_inactive_sessions()
 ```
 
-**Track metrics**:
+### Track Prometheus Metrics
+
 ```python
 from utils.metrics import track_inference_time, update_memory_metrics
 
-# Track inference duration
 @track_inference_time("classification")
-def run_classification(img):
-    return model.predict(img)
+def run_classification(model, img_batch):
+    return model.predict(img_batch, verbose=0)
 
-# Update memory metrics
 update_memory_metrics()
 ```
 
-**Log audit events**:
+### Log Audit Events
+
 ```python
 from utils.audit_logger import AuditLogger
 
-# Log image upload
 AuditLogger.log_image_upload(
     session_id="abc123",
+    filename="sample.png",
     file_size=1024000,
-    image_format="PNG"
 )
 
-# Log analysis completion
 AuditLogger.log_analysis_complete(
     session_id="abc123",
-    analysis_type="classification",
-    diagnosis="Benign",
-    confidence=0.95
+    diagnosis="Benign (Normal Doku)",
+    confidence=0.95,
 )
 ```
 
-## Type Hints
+## Common Type Aliases
 
-PathoAI uses type hints throughout the codebase for better IDE support and type checking. Common types:
+Type annotations across `core/` use `numpy.typing.NDArray`:
 
 ```python
-from typing import Tuple, Optional, Dict, Any
-from numpy.typing import NDArray
+from typing import Tuple
 import numpy as np
+from numpy.typing import NDArray
 
-# Image arrays
-ImageArray = NDArray[np.uint8]  # 8-bit image
-FloatArray = NDArray[np.float32]  # Float image
+ImageArray = NDArray[np.uint8]
+FloatArray = NDArray[np.float32]
 
-# Common return types
 ClassificationResult = Tuple[int, float, NDArray[np.float32]]
-SegmentationResult = Tuple[NDArray[np.uint8], NDArray[np.float32]]
+SegmentationResult = Tuple[NDArray[np.float32], NDArray[np.float32], float]
 ```
 
 ## Error Handling
-
-All public APIs raise specific exceptions for different error conditions:
 
 ```python
 from core.exceptions import (
     ImageValidationError,
     InferenceError,
     InsufficientMemoryError,
-    ModelNotFoundError
+    ModelNotFoundError,
 )
+from core.analysis import ImageValidator
+from core.inference.classifier import predict_classification
 
 try:
-    # Validate image
     img = ImageValidator.validate_image(file_bytes)
 except ImageValidationError as e:
     print(f"Invalid image: {e}")
 
 try:
-    # Run inference
-    result = engine.predict_classification(img)
+    result = predict_classification(img_array, engine=engine)
 except InferenceError as e:
     print(f"Inference failed: {e}")
 except InsufficientMemoryError as e:
     print(f"Not enough memory: {e}")
+except ModelNotFoundError as e:
+    print(f"Model missing: {e}")
 ```
 
 ## Module Index
 
+Documented pages:
+
 - [core.inference](core/inference.md)
 - [core.analysis](core/analysis.md)
 - [core.memory](core/memory.md)
-- [core.models](core/models.md)
-- [core.exceptions](core/exceptions.md)
-- [core.performance_metrics](core/performance_metrics.md)
-- [ui.dashboard](ui/dashboard.md)
-- [utils.audit_logger](utils/audit_logger.md)
-- [utils.metrics](utils/metrics.md)
-- [config.settings](config/settings.md)
 
----
+Source-only modules (no dedicated API page):
 
-*For architecture details, see the [Architecture Overview](../architecture.md)*
+- `core/models/manager.py` (`ModelManager`, `ModelContext`)
+- `core/exceptions.py` (`PathoAIException` hierarchy)
+- `core/defaults.py` (`MemoryManagementDefaults` and helpers)
+- `core/performance_metrics.py` (`PerformanceMetrics`)
+- `config/settings.py` (`Config`, `JSONFormatter`, security exceptions)
+- `ui/dashboard.py` (Streamlit dashboard rendering helpers)
+- `outputs/report_generator.py` (`ReportGenerator`, `PDFReport`)
+- `utils/audit_logger.py` (`AuditLogger`)
+- `utils/metrics.py` (Prometheus metrics and HTTP endpoint)
+
+For system architecture details, see the [Architecture Overview](../architecture.md).

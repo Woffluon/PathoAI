@@ -1,176 +1,142 @@
 # core.inference - Model Inference
 
-The inference module provides a unified interface for running classification and segmentation models with automatic memory management and TensorFlow session cleanup.
+The `core.inference` package provides `InferenceEngine` for TensorFlow/Keras session management alongside classification, segmentation, and CAM visualization functions.
 
 ## Table of Contents
 
 - [InferenceEngine](#inferenceengine)
 - [Classification Functions](#classification-functions)
 - [Segmentation Functions](#segmentation-functions)
-- [Grad-CAM Visualization](#grad-cam-visualization)
+- [CAM Visualization](#cam-visualization)
+- [Model Loading and Memory Cleanup](#model-loading-and-memory-cleanup)
 
 ## InferenceEngine
 
-**Class**: `core.inference.InferenceEngine`
+**Class**: `core.inference.engine.InferenceEngine` (re-exported as `core.inference.InferenceEngine`)
 
-Unified inference engine for classification and segmentation models with automatic model loading, caching, and memory cleanup.
+Manages TensorFlow inference contexts and post-inference cleanup through `ModelManager`, `MemoryMonitor`, and `GarbageCollectionManager`.
 
 ### Constructor
 
 ```python
 def __init__(
     self,
-    cls_model_path: Optional[str] = None,
-    seg_model_path: Optional[str] = None,
-    memory_config: Optional[MemoryConfig] = None
-) -> None
-```
-
-**Parameters**:
-- `cls_model_path` (str, optional): Path to classification model. Defaults to `Config.CLS_MODEL_PATH`.
-- `seg_model_path` (str, optional): Path to segmentation model. Defaults to `Config.SEG_MODEL_PATH`.
-- `memory_config` (MemoryConfig, optional): Memory management configuration. Defaults to environment-based config.
-
-**Example**:
-```python
-from core.inference import InferenceEngine
-
-# Use default paths
-engine = InferenceEngine()
-
-# Custom paths
-engine = InferenceEngine(
-    cls_model_path="./models/custom_classifier.keras",
-    seg_model_path="./models/custom_segmenter.keras"
+    model_manager: Optional[ModelManager] = None,
+    memory_monitor: Optional[MemoryMonitor] = None,
+    gc_manager: Optional[GarbageCollectionManager] = None,
 )
 ```
 
+**Parameters**:
+- `model_manager` (`Optional[ModelManager]`): Model manager instance. If `None`, calls `ModelManager.get_instance()`.
+- `memory_monitor` (`Optional[MemoryMonitor]`): Optional memory monitor used by `predict_with_cleanup()` to profile predictions.
+- `gc_manager` (`Optional[GarbageCollectionManager]`): Optional GC manager used during TensorFlow session cleanup. If `None`, creates `GarbageCollectionManager()`.
+
+**Example**:
+```python
+from core.inference import InferenceEngine
+from core.memory import MemoryConfig, MemoryMonitor
+from core.models import ModelManager
+
+config = MemoryConfig.from_env()
+config.model_paths = {
+    "classifier": "./models/efficientnetv2s_classification.keras",
+    "segmenter": "./models/cianet_segmentation.keras",
+}
+monitor = MemoryMonitor(config=config)
+manager = ModelManager.get_instance(config=config, memory_monitor=monitor)
+
+engine = InferenceEngine(model_manager=manager, memory_monitor=monitor)
+```
+
+**Source**: `core/inference/engine.py:134-158`
+
 ### Methods
-
-#### predict_classification
-
-```python
-def predict_classification(
-    self,
-    img: NDArray[np.float32],
-    generate_heatmap: bool = True
-) -> Tuple[int, float, Optional[NDArray[np.float32]]]
-```
-
-Predict tissue classification with optional Grad-CAM heatmap.
-
-**Parameters**:
-- `img` (NDArray[np.float32]): Preprocessed image array of shape (224, 224, 3), normalized to [0, 1]
-- `generate_heatmap` (bool): Whether to generate Grad-CAM heatmap. Default: True
-
-**Returns**:
-- `class_idx` (int): Predicted class index (0=Benign, 1=Adenocarcinoma, 2=Squamous Cell Carcinoma)
-- `confidence` (float): Prediction confidence score [0.0, 1.0]
-- `heatmap` (NDArray[np.float32] | None): Grad-CAM heatmap of shape (224, 224) or None if not generated
-
-**Raises**:
-- `InferenceError`: If model loading or prediction fails
-- `ModelNotFoundError`: If model file doesn't exist
-
-**Example**:
-```python
-import numpy as np
-from core.inference import InferenceEngine
-from core.analysis import ImageProcessor
-
-# Load and preprocess image
-img = ImageProcessor.load_and_preprocess("sample.png")
-
-# Run classification
-engine = InferenceEngine()
-class_idx, confidence, heatmap = engine.predict_classification(img)
-
-print(f"Predicted class: {class_idx}")
-print(f"Confidence: {confidence:.2%}")
-print(f"Heatmap shape: {heatmap.shape if heatmap is not None else 'None'}")
-```
-
-**Source**: `core/inference/classifier.py:50-225`
-
-#### predict_segmentation
-
-```python
-def predict_segmentation(
-    self,
-    img: NDArray[np.float32]
-) -> Tuple[NDArray[np.uint8], NDArray[np.float32]]
-```
-
-Predict nucleus segmentation mask and probability map.
-
-**Parameters**:
-- `img` (NDArray[np.float32]): Preprocessed image array, normalized to [0, 1]
-
-**Returns**:
-- `mask` (NDArray[np.uint8]): Binary segmentation mask (0=background, 255=nucleus)
-- `prob_map` (NDArray[np.float32]): Probability map [0.0, 1.0] for each pixel
-
-**Raises**:
-- `InferenceError`: If model loading or prediction fails
-- `ModelNotFoundError`: If model file doesn't exist
-
-**Example**:
-```python
-from core.inference import InferenceEngine
-from core.analysis import ImageProcessor
-
-# Load and preprocess image
-img = ImageProcessor.load_and_preprocess("sample.png")
-
-# Run segmentation
-engine = InferenceEngine()
-mask, prob_map = engine.predict_segmentation(img)
-
-print(f"Mask shape: {mask.shape}")
-print(f"Detected pixels: {(mask > 0).sum()}")
-print(f"Mean probability: {prob_map.mean():.3f}")
-```
-
-**Source**: `core/inference/segmenter.py:47-120`
 
 #### predict_with_cleanup
 
 ```python
 def predict_with_cleanup(
     self,
-    img: NDArray[np.float32],
-    mode: str = "classification"
-) -> Any
+    model_name: str,
+    input_data: np.ndarray,
+    batch_size: int = 32,
+) -> np.ndarray
 ```
 
-Run prediction with automatic TensorFlow session cleanup.
+Load a model by name through `ModelManager`, run `model.predict(input_data, batch_size=batch_size, verbose=0)`, and run `_cleanup_tensorflow_session()` in a `finally` block. If `memory_monitor` was supplied to `InferenceEngine`, wraps inference in `memory_monitor.profile_memory(f"predict_{model_name}")`.
 
 **Parameters**:
-- `img` (NDArray[np.float32]): Preprocessed image array
-- `mode` (str): Prediction mode ("classification" or "segmentation")
+- `model_name` (`str`): Registered model key in `ModelManager` (such as `"classifier"` or `"segmenter"`).
+- `input_data` (`np.ndarray`): Model input batch array.
+- `batch_size` (`int`): Batch size passed to `model.predict()`. Default: `32`.
 
 **Returns**:
-- Classification: `(class_idx, confidence, heatmap)`
-- Segmentation: `(mask, prob_map)`
+- `np.ndarray`: Raw prediction output from `model.predict()`.
 
 **Raises**:
-- `InferenceError`: If prediction fails
-- `ValueError`: If mode is invalid
+- `RuntimeError`: Wraps any exception raised while loading the model or running prediction.
 
 **Example**:
 ```python
+import numpy as np
+from core.inference import InferenceEngine
+
 engine = InferenceEngine()
-
-# Classification with cleanup
-result = engine.predict_with_cleanup(img, mode="classification")
-class_idx, confidence, heatmap = result
-
-# Segmentation with cleanup
-result = engine.predict_with_cleanup(img, mode="segmentation")
-mask, prob_map = result
+batch = np.zeros((1, 224, 224, 3), dtype=np.float32)
+predictions = engine.predict_with_cleanup("classifier", batch, batch_size=1)
 ```
 
-**Source**: `core/inference/engine.py:229-280`
+**Source**: `core/inference/engine.py:229-324`
+
+#### predict_tiles
+
+```python
+def predict_tiles(
+    self,
+    model_name: str,
+    tile_generator: Generator[tuple, None, None],
+    batch_size: int = 32,
+) -> Generator[np.ndarray, None, None]
+```
+
+Yield predictions one tile at a time from a `(tile, position)` generator (such as `ImageProcessor.generate_tiles()`). Expands 3D `(H, W, C)` tiles with a leading batch dimension, triggers `gc.collect()` every 10 tiles, and cleans up the TensorFlow session in `finally`.
+
+**Parameters**:
+- `model_name` (`str`): Registered model key in `ModelManager`.
+- `tile_generator` (`Generator[tuple, None, None]`): Generator yielding `(tile, position)` tuples.
+- `batch_size` (`int`): Batch size passed to `model.predict()`. Default: `32`.
+
+**Yields**:
+- `np.ndarray`: Model prediction for each tile.
+
+**Raises**:
+- `RuntimeError`: Wraps any exception encountered during model loading or tile prediction.
+
+**Source**: `core/inference/engine.py:326-403`
+
+#### inference_context
+
+```python
+@contextmanager
+def inference_context(self, model_name: str) -> Generator[Any, None, None]
+```
+
+Context manager that acquires a cached Keras model via `self.model_manager.get_model(model_name)` and runs `_cleanup_tensorflow_session()` on exit even if an exception occurs.
+
+**Parameters**:
+- `model_name` (`str`): Registered model key in `ModelManager`.
+
+**Yields**:
+- Loaded TensorFlow/Keras model.
+
+**Example**:
+```python
+with engine.inference_context("classifier") as model:
+    preds = model.predict(input_batch, verbose=0)
+```
+
+**Source**: `core/inference/engine.py:405-457`
 
 ## Classification Functions
 
@@ -180,27 +146,51 @@ mask, prob_map = result
 
 ```python
 def predict_classification(
-    img: NDArray[np.float32],
-    model: Any,
-    generate_heatmap: bool = True
-) -> Tuple[int, float, Optional[NDArray[np.float32]]]
+    img: NDArray[np.uint8],
+    engine=None,
+    legacy_classifier=None,
+    predict_structured_fn=None,
+    cleanup_fn=None,
+) -> Tuple[int, float, NDArray[np.float32]]
 ```
 
-Low-level classification function (used internally by InferenceEngine).
+Resize `img` to `Config.IMG_SIZE` (`(224, 224)`), cast to a `(1, 224, 224, 3)` `float32` tensor without dividing by `255.0`, and classify into one of three classes in `Config.CLASSES` (`0` = Benign, `1` = Adenocarcinoma, `2` = Squamous Cell Carcinoma). Increments the `MODEL_PREDICTIONS` Prometheus counter on completion.
+
+If `engine` is provided, runs inside `engine.inference_context("classifier")`. If `engine` is `None` or raises an exception, falls back to `legacy_classifier`. If `cleanup_fn` is provided, calls it in the legacy path's `finally` block.
 
 **Parameters**:
-- `img` (NDArray[np.float32]): Preprocessed image (224, 224, 3)
-- `model`: Loaded Keras model
-- `generate_heatmap` (bool): Generate Grad-CAM heatmap
+- `img` (`NDArray[np.uint8]`): Input RGB image with shape `(H, W, 3)`.
+- `engine` (`Optional[InferenceEngine]`): `InferenceEngine` instance.
+- `legacy_classifier` (`Optional[Any]`): Fallback Keras model when `engine` is `None` or fails.
+- `predict_structured_fn` (`Optional[Callable]`): Optional callable `(model, img_tensor) -> preds` replacing `model.predict(img_tensor, verbose=0)`.
+- `cleanup_fn` (`Optional[Callable]`): Optional cleanup callback executed in the legacy `finally` block.
 
 **Returns**:
-- `class_idx` (int): Predicted class index
-- `confidence` (float): Confidence score
-- `heatmap` (NDArray[np.float32] | None): Grad-CAM heatmap
+- `Tuple[int, float, NDArray[np.float32]]`:
+  - `class_idx`: Predicted class index (`0`, `1`, or `2`, returned via `np.argmax`)
+  - `confidence`: Maximum predicted probability (`np.max(preds)`)
+  - `img_tensor`: Preprocessed tensor of shape `(1, 224, 224, 3)` and dtype `float32`
 
-**Note**: Prefer using `InferenceEngine.predict_classification()` for automatic model management.
+**Raises**:
+- `core.exceptions.InferenceError`: If `engine` is unavailable or fails and `legacy_classifier` is `None`, or if legacy prediction fails.
 
-**Source**: `core/inference/classifier.py:50-225`
+**Example**:
+```python
+import numpy as np
+from PIL import Image
+from config import Config
+from core.inference import InferenceEngine
+from core.inference.classifier import predict_classification
+
+engine = InferenceEngine()
+img = np.array(Image.open("tissue_slide.png").convert("RGB"))
+class_idx, confidence, img_tensor = predict_classification(img, engine=engine)
+
+print(f"Predicted: {Config.CLASSES[class_idx]}")
+print(f"Confidence: {confidence:.2%}")
+```
+
+**Source**: `core/inference/classifier.py:50-223`
 
 ## Segmentation Functions
 
@@ -210,30 +200,51 @@ Low-level classification function (used internally by InferenceEngine).
 
 ```python
 def predict_segmentation(
-    img: NDArray[np.float32],
-    model: Any,
-    nuc_threshold: float = 0.4,
-    con_threshold: float = 0.3
-) -> Tuple[NDArray[np.uint8], NDArray[np.float32]]
+    img: NDArray[np.uint8],
+    engine=None,
+    legacy_segmenter=None,
+    predict_structured_fn=None,
+    cleanup_fn=None,
+) -> Tuple[NDArray[np.float32], NDArray[np.float32], float]
 ```
 
-Low-level segmentation function (used internally by InferenceEngine).
+Resize `img` to `(224, 224)`, normalize to `[0, 1]` (`astype(np.float32) / 255.0`), run the `"segmenter"` model via `engine.inference_context("segmenter")` (or `legacy_segmenter` fallback), and resize the nucleus and contour probability maps back to the original `(H, W)` resolution.
 
 **Parameters**:
-- `img` (NDArray[np.float32]): Preprocessed image
-- `model`: Loaded Keras model
-- `nuc_threshold` (float): Nucleus detection threshold [0.0, 1.0]. Default: 0.4
-- `con_threshold` (float): Contour detection threshold [0.0, 1.0]. Default: 0.3
+- `img` (`NDArray[np.uint8]`): Input RGB image with shape `(H, W, 3)`.
+- `engine` (`Optional[InferenceEngine]`): `InferenceEngine` instance.
+- `legacy_segmenter` (`Optional[Any]`): Fallback Keras model when `engine` is `None` or fails.
+- `predict_structured_fn` (`Optional[Callable]`): Optional callable `(model, img_tensor) -> preds`.
+- `cleanup_fn` (`Optional[Callable]`): Optional cleanup callback executed in the legacy `finally` block.
 
 **Returns**:
-- `mask` (NDArray[np.uint8]): Binary segmentation mask
-- `prob_map` (NDArray[np.float32]): Probability map
+- `Tuple[NDArray[np.float32], NDArray[np.float32], float]`:
+  - `nuc_final`: Nucleus probability map resized to `(H, W)`
+  - `con_final`: Contour probability map resized to `(H, W)`
+  - `seg_confidence`: Mean of `nuc_prob[nuc_prob > 0.5]`, or `0.0` if no pixels exceed `0.5`
 
-**Note**: Prefer using `InferenceEngine.predict_segmentation()` for automatic model management.
+**Raises**:
+- `core.exceptions.InferenceError`: If `engine` is unavailable or fails and `legacy_segmenter` is `None`, or if legacy prediction fails.
 
-**Source**: `core/inference/segmenter.py:47-120`
+**Example**:
+```python
+import numpy as np
+from PIL import Image
+from core.analysis import ImageProcessor
+from core.inference import InferenceEngine
+from core.inference.segmenter import predict_segmentation
 
-## Grad-CAM Visualization
+engine = InferenceEngine()
+img = np.array(Image.open("tissue_slide.png").convert("RGB"))
+nuc_prob, con_prob, seg_conf = predict_segmentation(img, engine=engine)
+
+mask = ImageProcessor.adaptive_watershed(nuc_prob, con_prob)
+print(f"Segmentation confidence: {seg_conf:.2%}, detected cells: {mask.max()}")
+```
+
+**Source**: `core/inference/segmenter.py:47-220`
+
+## CAM Visualization
 
 ### generate_gradcam
 
@@ -241,91 +252,62 @@ Low-level segmentation function (used internally by InferenceEngine).
 
 ```python
 def generate_gradcam(
-    img: NDArray[np.float32],
-    model: Any,
+    img_tensor: NDArray[np.float32],
     class_idx: int,
-    layer_name: Optional[str] = None
+    classifier_model,
+    call_structured_fn=None,
 ) -> NDArray[np.float32]
 ```
 
-Generate Grad-CAM (Gradient-weighted Class Activation Mapping) heatmap for model interpretability.
+Generate a Class Activation Map (CAM) heatmap from the classifier model. Locates the backbone layer (matching `"efficientnet"` or `"resnet"` in `layer.name`, or the model itself), extracts feature maps from the target convolutional layer (matching `top_activation`, `top_conv`, `conv5_block3_out`, `post_swish`, or the last 4D output layer with spatial dimension > 1), weights them by the last `Dense` layer weights for `class_idx`, applies ReLU, and normalizes to `[0, 1]`.
+
+If the target convolutional layer or dense layer cannot be extracted, or if computation raises an exception, falls back to `_activation_based_cam()`. If `classifier_model` is `None`, TensorFlow cannot be imported, or `_activation_based_cam()` fails, returns a zero array of shape `(224, 224)`.
 
 **Parameters**:
-- `img` (NDArray[np.float32]): Input image (224, 224, 3)
-- `model`: Loaded Keras model
-- `class_idx` (int): Target class index for visualization
-- `layer_name` (str, optional): Convolutional layer name. Auto-detected if None.
+- `img_tensor` (`NDArray[np.float32]`): Preprocessed tensor of shape `(1, 224, 224, 3)` returned by `predict_classification()`.
+- `class_idx` (`int`): Target class index (`0`, `1`, or `2`).
+- `classifier_model` (`Any`): Loaded Keras classifier model.
+- `call_structured_fn` (`Optional[Callable]`): Optional callable `(feature_model, input_tensor, training=False)` for model invocation.
 
 **Returns**:
-- `heatmap` (NDArray[np.float32]): Grad-CAM heatmap (224, 224) with values [0.0, 1.0]
-
-**Raises**:
-- `InferenceError`: If Grad-CAM generation fails
+- `NDArray[np.float32]`: Normalized heatmap in `[0.0, 1.0]` (typically `(7, 7)` for EfficientNetV2-S, or `(224, 224)` zero array on early fallback/error).
 
 **Example**:
 ```python
-from core.inference.classifier import generate_gradcam
-import matplotlib.pyplot as plt
+import cv2
+from core.inference.classifier import generate_gradcam, predict_classification
 
-# Generate heatmap
-heatmap = generate_gradcam(img, model, class_idx=1)
+class_idx, confidence, img_tensor = predict_classification(img, engine=engine)
+with engine.model_manager.get_model("classifier") as model:
+    heatmap = generate_gradcam(img_tensor, class_idx, model)
 
-# Visualize
-plt.imshow(heatmap, cmap='jet', alpha=0.5)
-plt.colorbar()
-plt.title("Grad-CAM Heatmap")
-plt.show()
+heatmap_resized = cv2.resize(heatmap, (img.shape[1], img.shape[0]))
 ```
 
-**Algorithm**:
-1. Extract activations from last convolutional layer
-2. Compute gradients of target class w.r.t. activations
-3. Weight activations by gradients (global average pooling)
-4. Apply ReLU to focus on positive contributions
-5. Normalize to [0, 1] range
+**Source**: `core/inference/classifier.py:226-489`
 
-**Source**: `core/inference/classifier.py:226-427`
+## Model Loading and Memory Cleanup
 
-## Model Loading
+### Model Loading
 
-Models are loaded lazily on first use and cached in an LRU cache (default: 2 models). Model integrity is verified using SHA256 checksums.
+`InferenceEngine` delegates model loading and caching to `ModelManager` (`core/models/manager.py`):
 
-**Model Checksums** (defined in `config.settings.Config`):
-- `efficientnetv2s_classification.keras`: `635f32b909057efe286a15fea16a80ec0adfede434dfafb9106fb0f6777f41d7`
-- `cianet_segmentation.keras`: `74a8618c44734af796d35935c77bc94bef3aeb969be82c771fda03d0bb63e74f`
+- Models are loaded lazily with `tf.keras.models.load_model(model_path, compile=False)` on first request and stored in an LRU cache (`MemoryConfig.model_cache_size`, default `2`).
+- Model paths are resolved from `MemoryConfig.model_paths` or `ModelManager.set_model_path()`.
+- On initialization, `ModelManager` enables XLA JIT (`tf.config.optimizer.set_jit(True)`) and sets `mixed_float16` global policy when a GPU is detected. After loading a model from disk, it runs a warm-up pass with a `(1, 224, 224, 3)` zero tensor.
+- Expected SHA256 hashes are declared in `Config.MODEL_CHECKSUMS` (`config/settings.py:319-322`), though `ModelManager._load_model()` does not perform checksum verification automatically.
 
-## Memory Management
+### TensorFlow Session Cleanup
 
-The inference engine automatically:
-- Cleans up TensorFlow sessions after prediction
-- Releases GPU memory (if available)
-- Triggers garbage collection after inference
-- Monitors memory usage and prevents OOM errors
+After `predict_with_cleanup()`, `predict_tiles()`, or `inference_context()` exits, `InferenceEngine._cleanup_tensorflow_session()` runs:
 
-**Configuration** (via `MemoryConfig`):
-- `enable_session_cleanup`: Enable TensorFlow session cleanup (default: True)
-- `enable_gpu_memory_release`: Release GPU memory after inference (default: True)
-- `enable_auto_gc`: Automatic garbage collection (default: True)
-
-## Performance
-
-**Typical Inference Times** (CPU, Intel i7):
-- Classification: 2-5 seconds
-- Segmentation: 5-10 seconds
-- Grad-CAM generation: +0.5-1 second
-
-**Memory Usage**:
-- Classification model: ~200 MB
-- Segmentation model: ~150 MB
-- Inference overhead: ~100-500 MB (depends on image size)
+1. `tf.keras.backend.clear_session()`
+2. `tf.compat.v1.reset_default_graph()` (if available)
+3. `tf.config.experimental.reset_memory_stats(device.name)` for detected GPU devices
+4. `gc_manager.collect_with_stats(generation=2)` (or `gc.collect()` if no `gc_manager` is set)
 
 ## See Also
 
-- [core.analysis](analysis.md): Image preprocessing and postprocessing
-- [core.models](models.md): Model management and caching
-- [core.memory](memory.md): Memory monitoring and cleanup
-- [core.exceptions](exceptions.md): Exception handling
-
----
-
-*Source files: `core/inference/engine.py`, `core/inference/classifier.py`, `core/inference/segmenter.py`*
+- [core.analysis](analysis.md): Preprocessing and postprocessing via `ImageValidator` and `ImageProcessor`
+- [core.memory](memory.md): `MemoryConfig`, `MemoryMonitor`, and `GarbageCollectionManager`
+- Source files: `core/inference/__init__.py`, `core/inference/engine.py`, `core/inference/classifier.py`, `core/inference/segmenter.py`

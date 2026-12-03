@@ -1,340 +1,122 @@
-<div align="center">
+# PathoAI
 
-# 🔬 PathoAI
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![Python >=3.10](https://img.shields.io/badge/Python-%3E%3D3.10-blue.svg)](pyproject.toml)
+[![TensorFlow 2.20.0](https://img.shields.io/badge/TensorFlow-2.20.0-orange.svg)](requirements/base.in)
+[![Streamlit 1.54.0](https://img.shields.io/badge/Streamlit-1.54.0-red.svg)](requirements/base.in)
 
-### *Intelligent Histopathology Analysis Powered by Deep Learning*
+PathoAI is a Streamlit application for lung histopathology image analysis. When a user uploads an H&E tissue image (PNG, JPEG, or TIFF), the application runs tissue classification (Benign, Adenocarcinoma, or Squamous Cell Carcinoma), cell nucleus segmentation, per-cell morphometric calculations, and PDF report generation.
 
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![TensorFlow 2.20](https://img.shields.io/badge/TensorFlow-2.20-orange.svg)](https://www.tensorflow.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.54-red.svg)](https://streamlit.io/)
-[![Status: Beta](https://img.shields.io/badge/Status-Beta-yellow.svg)]()
+PathoAI is provided for research and educational use only and is not intended for clinical diagnosis or treatment decisions. The Streamlit interface and generated PDF reports display labels in Turkish.
 
-*Transforming histopathology diagnosis with AI-powered tissue classification and cell segmentation*
+## Analysis pipeline and architecture
 
-[🚀 Quick Start](#-quick-start) • [📖 Documentation](docs/index.md) • [🎯 Features](#-features) • [🤝 Contributing](#-contributing)
-
----
-
-</div>
-
-## 🌟 Overview
-
-**PathoAI** is a state-of-the-art histopathology image analysis system that combines cutting-edge deep learning models with an intuitive web interface. Designed to assist pathologists in diagnosing lung tissue samples, PathoAI provides automated classification, cell segmentation, and comprehensive morphometric analysis—all with visual explanations and confidence metrics.
-
-### 🎯 What PathoAI Does
+Clicking the analysis button in `app.py` runs both classification and segmentation together via `run_parallel_analysis()` (`ThreadPoolExecutor` with a 30-second timeout per task), falling back to `run_sequential_analysis()` if parallel execution fails. Sidebar controls configure microns-per-pixel calibration (`0.25` by default), Macenko stain normalization, and optional Grad-CAM heatmap generation.
 
 ```mermaid
-graph LR
-    A[🖼️ Upload Image] --> B[🔍 AI Analysis]
-    B --> C[📊 Classification]
-    B --> D[🧬 Segmentation]
-    C --> E[📈 Results + Heatmap]
-    D --> F[📐 Morphometrics]
-    E --> G[📄 PDF Report]
-    F --> G
+flowchart TD
+    U["Uploaded Image (PNG, JPEG, TIFF)"] --> V["ImageValidator.validate_image"]
+    V --> P["preprocess_image (smart_resize, optional macenko_normalize)"]
+    P --> E["run_parallel_analysis (fallback: run_sequential_analysis)"]
+    E --> C["run_classification -> predict_classification"]
+    E --> S["run_segmentation -> predict_segmentation"]
+    C --> G["generate_gradcam (optional)"]
+    S --> W["ImageProcessor.adaptive_watershed"]
+    S --> H["ImageProcessor.calculate_entropy"]
+    W --> M["ImageProcessor.calculate_morphometrics"]
+    C --> UI1["ui/dashboard.py (render_classification_panel)"]
+    G --> UI1
+    W --> UI2["ui/dashboard.py (render_segmentation_panel)"]
+    H --> UI2
+    M --> UI2
+    UI1 --> R["ReportGenerator.create_report (PDF)"]
+    UI2 --> R
 ```
 
-## ✨ Features
+### Repository layout
 
-### 🧠 **Intelligent Classification**
-- **EfficientNetV2-S Architecture**: State-of-the-art tissue classification
-- **Three-Class Detection**: Benign, Adenocarcinoma, Squamous Cell Carcinoma
-- **Grad-CAM Visualization**: See exactly what the AI is looking at
-- **Confidence Scores**: Know how certain the prediction is
+| Path | Role |
+|---|---|
+| [`app.py`](app.py) | Streamlit entrypoint, session lifecycle, parallel/sequential inference orchestration |
+| [`core/`](core) | Inference engine (`InferenceEngine`), image validation, preprocessing, watershed/morphometrics, `ModelManager`, `MemoryMonitor`, `SessionManager` |
+| [`ui/dashboard.py`](ui/dashboard.py) | Streamlit styling, header, classification and segmentation panels, heatmap overlays |
+| [`outputs/report_generator.py`](outputs/report_generator.py) | PDF report generation with `fpdf2` |
+| [`config/settings.py`](config/settings.py) | `Config` constants, logging setup, Sentry PII scrubbing, SHA-256 model checksums |
+| [`utils/`](utils) | Prometheus metrics server (`utils/metrics.py`) and audit logging (`utils/audit_logger.py`) |
+| [`notebook/`](notebook) | Training notebooks for [EfficientNetV2-S (LC25000)](notebook/LC25000_EfficientNetV2_S_3_class.ipynb) and [CIA-Net (MoNuSeg)](notebook/MoNuSeg_CIA_NET.ipynb) |
+| [`docs/`](docs/index.md) | Project documentation and API reference |
 
-### 🔬 **Advanced Segmentation**
-- **CIA-Net Architecture**: Precise nucleus detection and segmentation
-- **Adaptive Watershed**: Separates overlapping cells intelligently
-- **Morphometric Analysis**: Area, perimeter, circularity, density
-- **Uncertainty Quantification**: Entropy-based confidence mapping
+## Installation and running
 
-### 🎨 **Beautiful Interface**
-- **Streamlit Dashboard**: Clean, intuitive, and responsive
-- **Real-time Processing**: See results as they compute
-- **Interactive Visualizations**: Explore heatmaps and segmentation masks
-- **PDF Reports**: Professional, downloadable analysis reports
+PathoAI requires Python 3.10 or higher (`pyproject.toml`).
 
-### ⚡ **Production-Ready**
-- **Memory Management**: Automatic cleanup prevents crashes
-- **Session Handling**: Multi-user support with timeout protection
-- **Docker Deployment**: One-command containerized deployment
-- **Monitoring**: Prometheus metrics and Sentry error tracking
+### Local setup
 
-## 🚀 Quick Start
-
-### 📦 Installation
-
-**Option 1: Local Installation**
 ```bash
-# Clone the repository
-git clone https://github.com/woffluon/PathoAI.git
+git clone https://github.com/Woffluon/PathoAI.git
 cd PathoAI
 
-# Create virtual environment
 python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+# Linux/macOS:
+source venv/bin/activate
+# Windows:
+venv\Scripts\activate
 
-# Install dependencies
 pip install -r requirements.txt
-
-# Run the application
 streamlit run app.py
 ```
 
-**Option 2: Docker Deployment**
+By default, [`.streamlit/config.toml`](.streamlit/config.toml) configures Streamlit on port `8501` with a `50` MB upload limit.
+
+### Model files
+
+Pre-trained Keras weights (`*.keras`) are tracked with Git LFS in [`.gitattributes`](.gitattributes) and are not stored directly in a plain checkout. [`Config`](config/settings.py) expects two files inside `models/`:
+
+- `models/efficientnetv2s_classification.keras`
+- `models/cianet_segmentation.keras`
+
+At startup, `check_and_download_models()` in [`app.py`](app.py) checks whether both files exist on disk and stops the application with an error if either is missing; it does not download model weights automatically. Note that [`.env.example`](.env.example) and [`Dockerfile`](Dockerfile) reference `effnetv2s_best.keras` and `cia_net_final_sota.keras`, which do not match the default paths in [`config/settings.py`](config/settings.py).
+
+### Docker and monitoring
+
+To build and run the application container on port `7860`:
+
 ```bash
-# Build and run with Docker
 docker build -t pathoai:latest .
 docker run -p 7860:7860 pathoai:latest
-
-# Or use Docker Compose with monitoring
-docker-compose -f docker-compose.monitoring.yml up -d
 ```
 
-**Option 3: Hugging Face Spaces**
-```bash
-# Deploy to Hugging Face Spaces
-# 1. Fork this repository
-# 2. Create a new Space on Hugging Face
-# 3. Connect your repository
-# 4. Set SDK to "Streamlit"
-# 5. Deploy! 🎉
-```
+The repository also includes [`docker-compose.monitoring.yml`](docker-compose.monitoring.yml), which starts Prometheus (host port `9091`) and Grafana (host port `3000`). Inside [`app.py`](app.py), `start_metrics_server(port=9090)` exposes a `/metrics` endpoint via Flask (`utils/metrics.py`). See the [Quickstart Guide](docs/quickstart.md) for deployment details.
 
-### 🎮 Usage
+## Configuration
 
-1. **Upload an Image** 📤
-   - Drag and drop or browse for a histopathology image
-   - Supports PNG, JPEG, and TIFF formats
-   - Maximum size: 50 MB, 100 megapixels
+Runtime configuration is split across two modules:
 
-2. **Choose Analysis Mode** 🔧
-   - **Classification**: Identify tissue type with Grad-CAM
-   - **Segmentation**: Detect and analyze cell nuclei
-   - **Both**: Run complete analysis (parallel or sequential)
+- [`Config`](config/settings.py) reads `LOG_LEVEL`, `LOG_JSON_FORMAT`, `LOG_DIR`, `DEBUG`, and optional `SENTRY_DSN` / `SENTRY_ENVIRONMENT` from environment variables. Image validation limits (`50` MB max file size, `100` megapixels max, PNG/JPEG/TIFF formats), `SESSION_TIMEOUT_SECONDS` (`1800`), and model paths are class attributes in `Config`.
+- [`MemoryConfig.from_env()`](core/memory/config.py) reads `MODEL_CACHE_SIZE`, `SESSION_TIMEOUT_MIN`, `MAX_SESSION_MEMORY_GB`, `MEMORY_WARNING_THRESHOLD`, `ENABLE_MEMORY_PROFILING`, `GC_AGGRESSIVENESS`, `MMAP_THRESHOLD_PIXELS`, `TILE_SIZE_HEIGHT`, `TILE_SIZE_WIDTH`, `TILE_OVERLAP`, `ENABLE_COMPRESSION`, `MONITORING_INTERVAL_SEC`, `MAX_PEAK_MEMORY_GB`, and `EMERGENCY_CLEANUP_THRESHOLD_MB`.
 
-3. **Review Results** 📊
-   - View predictions with confidence scores
-   - Explore Grad-CAM heatmaps for interpretability
-   - Analyze segmentation masks and morphometrics
-   - Check uncertainty maps for quality assessment
+Reference templates are available in [`.env.example`](.env.example) and [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example).
 
-4. **Download Report** 📄
-   - Generate professional PDF report
-   - Includes all findings, images, and statistics
-   - Ready for documentation and review
+## Testing and code quality
 
-## 🏗️ Architecture
+This repository does not currently contain a `tests/` directory or an automated test suite (`pytest` is not listed in [`requirements.txt`](requirements.txt) or [`requirements/development.in`](requirements/development.in)).
 
-<div align="center">
+Development formatting and static analysis tools configured in [`pyproject.toml`](pyproject.toml) and [`requirements/development.in`](requirements/development.in) include `black` (line length 100), `isort`, `flake8`, `mypy`, and `pylint`.
 
-```mermaid
-graph TB
-    subgraph "🎨 User Interface"
-        UI[Streamlit Dashboard]
-    end
-    
-    subgraph "🧠 Core Processing"
-        IE[Inference Engine]
-        CLS[Classification]
-        SEG[Segmentation]
-        PRE[Preprocessing]
-        POST[Postprocessing]
-    end
-    
-    subgraph "💾 Model Management"
-        MM[Model Manager]
-        CACHE[LRU Cache]
-    end
-    
-    subgraph "🔧 Infrastructure"
-        MEM[Memory Monitor]
-        SESS[Session Manager]
-        LOG[Logging]
-        MET[Metrics]
-    end
-    
-    UI --> IE
-    IE --> CLS
-    IE --> SEG
-    CLS --> PRE
-    SEG --> PRE
-    SEG --> POST
-    IE --> MM
-    MM --> CACHE
-    UI --> MEM
-    UI --> SESS
-    UI --> LOG
-    UI --> MET
-```
+## Documentation
 
-</div>
+| Document | Contents |
+|---|---|
+| [Documentation Index](docs/index.md) | Overview and navigation of all documentation files |
+| [Quickstart Guide](docs/quickstart.md) | Local, Docker, and Hugging Face Spaces setup |
+| [Architecture Overview](docs/architecture.md) | Component layers, model handling, and memory design |
+| [Dependencies](docs/dependencies.md) | Package inventory and version pins |
+| [API Reference](docs/api/README.md) | Public modules across `core/`, `ui/`, `utils/`, and `config/` |
+| [Contributing Guidelines](docs/contributing.md) | Branching, formatting, commit conventions, and issue reporting |
+| [License](docs/license.md) | License summary, citation, and medical disclaimer |
 
-### 🔑 Key Components
+## Contributing and license
 
-| Component | Purpose | Technology |
-|-----------|---------|------------|
-| 🎨 **UI Layer** | User interface and visualization | Streamlit, Matplotlib |
-| 🧠 **Inference** | Model loading and prediction | TensorFlow, Keras |
-| 🖼️ **Processing** | Image preprocessing and analysis | OpenCV, scikit-image |
-| 💾 **Memory** | Resource management and cleanup | psutil, garbage collection |
-| 📊 **Monitoring** | Metrics and error tracking | Prometheus, Sentry |
+See [Contributing Guidelines](docs/contributing.md) before opening a pull request or issue.
 
-## 📊 Performance
-
-| Metric | Value | Notes |
-|--------|-------|-------|
-| ⚡ **Classification** | 2-5 seconds | CPU (Intel i7) |
-| 🔬 **Segmentation** | 5-10 seconds | CPU (Intel i7) |
-| 💾 **Memory Usage** | ~1.5 GB peak | Includes models + processing |
-| 🎯 **Accuracy** | High confidence | Trained on LC25000 + MoNuSeg |
-| 🚀 **GPU Speedup** | 10-50x faster | CUDA-compatible GPU |
-
-## 🛠️ Technology Stack
-
-<div align="center">
-
-| Category | Technologies |
-|----------|-------------|
-| 🧠 **Deep Learning** | TensorFlow 2.20, Keras 3.13, EfficientNetV2-S, CIA-Net |
-| 🖼️ **Image Processing** | OpenCV 4.13, scikit-image 0.26, Albumentations 2.0 |
-| 📊 **Data Science** | NumPy 2.4, Pandas 2.3, SciPy 1.17 |
-| 🎨 **Visualization** | Matplotlib 3.10, Seaborn 0.13, Streamlit 1.54 |
-| 📈 **Monitoring** | Prometheus, Grafana, Sentry |
-| 🐳 **Deployment** | Docker, Docker Compose |
-
-</div>
-
-## 📚 Documentation
-
-Comprehensive documentation is available in the [`docs/`](docs/) directory:
-
-| Document | Description |
-|----------|-------------|
-| 📖 [**Index**](docs/index.md) | Documentation overview and navigation |
-| 🚀 [**Quickstart**](docs/quickstart.md) | Installation and usage guide |
-| 🏗️ [**Architecture**](docs/architecture.md) | System design and components |
-| 📦 [**Dependencies**](docs/dependencies.md) | Library analysis and versions |
-| 🔌 [**API Reference**](docs/api/README.md) | Complete API documentation |
-| 🤝 [**Contributing**](docs/contributing.md) | Contribution guidelines |
-| ⚖️ [**License**](docs/license.md) | AGPL-3.0 license details |
-
-## 🎓 Models
-
-PathoAI uses two custom-trained deep learning models:
-
-### 🔍 Classification Model
-- **Architecture**: EfficientNetV2-S (Google)
-- **Dataset**: LC25000 (25,000 histopathology images)
-- **Classes**: Benign, Adenocarcinoma, Squamous Cell Carcinoma
-- **Size**: ~200 MB
-- **Features**: Grad-CAM visualization, confidence scores
-
-### 🧬 Segmentation Model
-- **Architecture**: CIA-Net (Context-aware Instance-aware Network)
-- **Dataset**: MoNuSeg (Multi-organ Nucleus Segmentation)
-- **Output**: Nucleus masks, probability maps
-- **Size**: ~150 MB
-- **Features**: Adaptive watershed, morphometric analysis
-
-## 🤝 Contributing
-
-We welcome contributions from the community! Here's how you can help:
-
-### 🐛 Report Bugs
-Found a bug? [Open an issue](https://github.com/woffluon/PathoAI/issues) with:
-- Clear description
-- Steps to reproduce
-- Expected vs actual behavior
-- Environment details
-
-### 💡 Suggest Features
-Have an idea? [Open an issue](https://github.com/woffluon/PathoAI/issues) with:
-- Use case description
-- Expected benefits
-- Implementation suggestions
-
-### 🔧 Submit Pull Requests
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes
-4. Add tests if applicable
-5. Commit with clear messages (`git commit -m 'Add amazing feature'`)
-6. Push to your fork (`git push origin feature/amazing-feature`)
-7. Open a Pull Request
-
-See [CONTRIBUTING.md](docs/contributing.md) for detailed guidelines.
-
-## 📜 License
-
-PathoAI is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
-
-This means:
-- ✅ You can use, modify, and distribute PathoAI
-- ✅ You must provide source code when distributing
-- ✅ You must provide source code when offering as a network service
-- ✅ Derivative works must use AGPL-3.0
-
-See [LICENSE](docs/license.md) for full details.
-
-### 🎓 Citation
-
-If you use PathoAI in your research, please cite:
-
-```bibtex
-@software{pathoai2026,
-  author = {Arabacı, Efe},
-  title = {PathoAI: Intelligent Histopathology Analysis System},
-  year = {2026},
-  url = {https://github.com/woffluon/PathoAI},
-  license = {AGPL-3.0}
-}
-```
-
-## 👨‍💻 Author
-
-<div align="center">
-
-**Efe Arabacı**
-
-[![GitHub](https://img.shields.io/badge/GitHub-woffluon-181717?style=for-the-badge&logo=github)](https://github.com/woffluon)
-
-*Passionate about AI in healthcare and medical imaging*
-
-</div>
-
-## 🙏 Acknowledgments
-
-- **TensorFlow Team** for the amazing deep learning framework
-- **Streamlit Team** for the intuitive web framework
-- **LC25000 Dataset** creators for the histopathology images
-- **MoNuSeg Challenge** organizers for the nucleus segmentation dataset
-- **Open Source Community** for the incredible libraries and tools
-
-## ⚠️ Medical Disclaimer
-
-**IMPORTANT**: PathoAI is provided for **research and educational purposes only**. It is **NOT** intended for clinical diagnosis or treatment decisions. Always consult qualified medical professionals for medical advice.
-
-The software is provided "AS IS" without warranty of any kind. The author is not liable for any damages arising from the use of this software.
-
-## 📞 Support
-
-Need help? Have questions?
-
-- 📧 **Issues**: [GitHub Issues](https://github.com/woffluon/PathoAI/issues)
-- 💬 **Discussions**: [GitHub Discussions](https://github.com/woffluon/PathoAI/discussions)
-- 📖 **Documentation**: [docs/](docs/)
-- 🐛 **Bug Reports**: [Issue Tracker](https://github.com/woffluon/PathoAI/issues/new)
-
----
-
-<div align="center">
-
-**Made with ❤️ by [Efe Arabacı](https://github.com/woffluon)**
-
-⭐ **Star this repo if you find it useful!** ⭐
-
-*Empowering pathologists with AI • One diagnosis at a time*
-
-</div>
+PathoAI is licensed under the GNU Affero General Public License v3.0. See [`LICENSE`](LICENSE) for the full terms.

@@ -1,520 +1,263 @@
 # Architecture Overview
 
-PathoAI is designed as a modular, memory-efficient histopathology analysis system with clear separation of concerns. This document describes the high-level architecture, component interactions, and design decisions.
+PathoAI is a Streamlit application for lung histopathology image analysis. It runs tissue classification (three classes via EfficientNetV2-S) and cell nucleus/contour segmentation (via CIA-Net) on uploaded H&E images, computes morphometric statistics and prediction entropy, and generates downloadable PDF reports.
 
 ## System Architecture
 
+The application separates orchestration, UI rendering, image processing, model inference, memory management, and observability into distinct packages.
+
 ```mermaid
-graph TB
-    subgraph "User Interface Layer"
-        UI[Streamlit Dashboard]
-        CSS[Custom CSS Styling]
-        Panels[Classification & Segmentation Panels]
+flowchart TB
+    subgraph Presentation["Presentation and Reporting"]
+        UI["ui/dashboard.py (Streamlit Panels and Charts)"]
+        ReportGen["outputs/report_generator.py (ReportGenerator)"]
     end
 
-    subgraph "Application Layer"
-        App[app.py - Main Entry Point]
-        Session[Session Management]
-        Memory[Memory Monitor]
+    subgraph Application["Application Layer"]
+        App["app.py (Entrypoint and Orchestrator)"]
+        Perf["core/performance_metrics.py (PerformanceMetrics)"]
     end
 
-    subgraph "Core Processing Layer"
-        Inference[Inference Engine]
-        Classifier[Classification Module]
-        Segmenter[Segmentation Module]
-        Preprocessing[Image Preprocessing]
-        Postprocessing[Image Postprocessing]
+    subgraph Analysis["Image Analysis Layer"]
+        Preproc["core/analysis/preprocessing.py (ImageValidator, ImageProcessor)"]
+        Postproc["core/analysis/postprocessing.py (Watershed, Entropy, Morphometrics)"]
     end
 
-    subgraph "Model Management Layer"
-        ModelMgr[Model Manager]
-        LRUCache[LRU Model Cache]
-        Integrity[Integrity Verification]
+    subgraph Inference["Inference and Model Layer"]
+        Classifier["core/inference/classifier.py (Classification and CAM)"]
+        Segmenter["core/inference/segmenter.py (CIA-Net Segmentation)"]
+        Engine["core/inference/engine.py (InferenceEngine)"]
+        ModelMgr["core/models/manager.py (ModelManager and LRU Cache)"]
     end
 
-    subgraph "Infrastructure Layer"
-        Config[Configuration]
-        Logging[Structured Logging]
-        Metrics[Prometheus Metrics]
-        Audit[Audit Logger]
-        GC[Garbage Collection Manager]
+    subgraph Memory["Memory and Session Layer"]
+        MemCfg["core/memory/config.py (MemoryConfig)"]
+        MemMon["core/memory/monitor.py (MemoryMonitor)"]
+        SessionMgr["core/memory/session_manager.py (SessionManager)"]
+        GCMgr["core/memory/gc_manager.py (GarbageCollectionManager)"]
     end
 
-    subgraph "External Resources"
-        Models[(Model Files)]
-        Logs[(Log Files)]
-        Reports[(PDF Reports)]
+    subgraph Infra["Configuration and Observability"]
+        Settings["config/settings.py (Config, Logging, Sentry)"]
+        Audit["utils/audit_logger.py (AuditLogger)"]
+        Metrics["utils/metrics.py (Prometheus Server)"]
     end
 
-    UI --> App
-    App --> Inference
-    App --> Session
-    App --> Memory
-    Inference --> Classifier
-    Inference --> Segmenter
-    Inference --> ModelMgr
-    Classifier --> Preprocessing
-    Segmenter --> Preprocessing
-    Segmenter --> Postprocessing
-    ModelMgr --> LRUCache
-    ModelMgr --> Integrity
-    ModelMgr --> Models
-    App --> Config
-    App --> Logging
-    App --> Metrics
+    subgraph Storage["External Resources"]
+        Models[("models/*.keras")]
+        Logs[("Log Files (app.log, error.log, audit.log)")]
+        PDFOut[("PDF Byte Output")]
+    end
+
+    App <--> UI
+    App --> Perf
+    App --> Preproc
+    App --> Classifier
+    App --> Segmenter
+    App --> Postproc
+    App --> ReportGen
+    App --> MemCfg
+    App --> MemMon
+    App --> SessionMgr
+    App --> Settings
     App --> Audit
-    Memory --> GC
-    Logging --> Logs
-    UI --> Reports
+    App --> Metrics
+
+    Classifier --> Engine
+    Classifier --> Metrics
+    Segmenter --> Engine
+    App --> ModelMgr
+
+    Engine --> ModelMgr
+    Engine --> MemMon
+    Engine --> GCMgr
+
+    Preproc --> GCMgr
+    Postproc --> GCMgr
+
+    ModelMgr --> MemMon
+    ModelMgr --> Models
+
+    MemMon --> ModelMgr
+    MemMon --> SessionMgr
+
+    ReportGen --> PDFOut
+    Settings --> Logs
 ```
 
-## Component Breakdown
+## Layer and Module Boundaries
 
-### 1. User Interface Layer
+### Presentation and Reporting
 
-**Purpose**: Provides an intuitive web interface for pathologists to upload images, configure analysis, and review results.
+`ui/dashboard.py` renders the Streamlit interface, including custom CSS (`render_css`), header branding (`render_header`), disease lookup (`get_disease_info`, `get_disease_info_cached`), heatmap overlays (`apply_heatmap_overlay`), and the two result panels (`render_classification_panel` and `render_segmentation_panel`). `ui/dashboard.py` does not run inference or trigger report downloads directly; `app.py` supplies the computed arrays and DataFrames to it.
 
-**Components**:
-- `ui/dashboard.py`: Streamlit UI components
-  - Header and branding
-  - Custom CSS styling
-  - Classification results panel
-  - Segmentation results panel
-  - Metric cards and visualizations
-  - Disease information lookup
+`outputs/report_generator.py` builds PDF clinical reports in memory via `FPDF`. When the user requests a report in `app.py`, `ReportGenerator.create_report` writes temporary JPEG overlays (original H&E image, Grad-CAM/CAM overlay, and green segmentation mask overlay) inside a `tempfile.TemporaryDirectory`, formats diagnosis and morphometric averages, and returns the PDF bytes.
 
-**Key Features**:
-- Responsive design with custom CSS
-- Real-time progress indicators
-- Interactive heatmap overlays
-- Downloadable PDF reports
-- Cached disease information
+### Application Orchestration
 
-### 2. Application Layer
+`app.py` is the single runtime entrypoint. It initializes logging, Sentry, Prometheus metrics, memory management, and Streamlit session state, then drives image validation, cached preprocessing, concurrent or sequential inference, postprocessing, dashboard rendering, and PDF report creation.
 
-**Purpose**: Orchestrates the analysis workflow, manages user sessions, and monitors system resources.
+`core/performance_metrics.py` defines the `PerformanceMetrics` dataclass used inside `app.py` (`_perform_analysis`) to track step timings, peak RSS memory, memory delta, parallel execution status, and Grad-CAM status.
 
-**Components**:
-- `app.py`: Main application entry point
-  - Session initialization and timeout checking
-  - Image upload and validation
-  - Analysis mode selection (classification, segmentation, both)
-  - Parallel and sequential analysis execution
-  - Error handling and fallback mechanisms
-  - Report generation
+### Image Processing and Analysis
 
-**Key Features**:
-- Session-based state management
-- Automatic session cleanup on timeout
-- Memory-aware request handling
-- Graceful degradation on errors
-- Performance timing and metrics
+`core/analysis/__init__.py` combines `PreprocessingImageProcessor` (`core/analysis/preprocessing.py`) and `PostprocessingImageProcessor` (`core/analysis/postprocessing.py`) into a unified `ImageProcessor` class and re-exports `ImageValidator`.
 
-### 3. Core Processing Layer
+The preprocessing module handles security validation (`ImageValidator.validate_image`), aspect-preserving downsampling (`smart_resize`), and H&E stain normalization (`macenko_normalize`). It also defines `load_image_mmap`, `generate_tiles`, `normalize_inplace`, `convert_colorspace_inplace`, `resize_inplace`, `cleanup_mmap`, and `process_with_cleanup`, though `app.py` currently decodes uploaded bytes in memory with OpenCV and only calls `smart_resize` and `macenko_normalize`.
 
-**Purpose**: Implements the core image analysis algorithms including classification, segmentation, and preprocessing.
+The postprocessing module computes cell instance masks (`adaptive_watershed`), pixel-wise Shannon entropy maps (`calculate_entropy`), and per-cell geometric measurements (`calculate_morphometrics`).
 
-**Components**:
+For class and method signatures, see [core.analysis](api/core/analysis.md).
 
-**Inference Engine** (`core/inference/engine.py`):
-- Manages model loading and caching
-- Provides unified interface for classification and segmentation
-- Handles TensorFlow session cleanup
-- Implements memory-efficient inference
+### Inference and Model Lifecycle
 
-**Classification Module** (`core/inference/classifier.py`):
-- EfficientNetV2-S based tissue classification
-- Grad-CAM visualization for interpretability
-- Confidence score calculation
-- Three-class prediction (Benign, Adenocarcinoma, Squamous Cell Carcinoma)
+`app.py` calls `predict_classification` and `generate_gradcam` (`core/inference/classifier.py`) and `predict_segmentation` (`core/inference/segmenter.py`), passing the `InferenceEngine` (`core/inference/engine.py`) instance into those functions. Each prediction function acquires a loaded Keras model through `engine.inference_context(model_name)`.
 
-**Segmentation Module** (`core/inference/segmenter.py`):
-- CIA-Net based nucleus segmentation
-- Probability map generation
-- Binary mask creation with thresholding
+`InferenceEngine` wraps `ModelManager` (`core/models/manager.py`), optional `MemoryMonitor` profiling, and `GarbageCollectionManager`. After every `inference_context`, `predict_with_cleanup`, or `predict_tiles` call exits, `InferenceEngine._cleanup_tensorflow_session` clears the Keras backend session, resets the TensorFlow default graph if available, resets GPU memory stats when GPUs are present, and runs generation-2 garbage collection.
 
-**Preprocessing** (`core/analysis/preprocessing.py`):
-- Image validation (format, size, dimensions)
-- Smart resizing with aspect ratio preservation
-- Macenko stain normalization
-- Memory-mapped file loading for large images
+`ModelManager` is a thread-safe singleton using an `OrderedDict` LRU cache (default capacity 2, matching the two configured models: `classifier` and `segmenter`). It lazily imports TensorFlow, enables XLA JIT compilation (`tf.config.optimizer.set_jit(True)`), enables `mixed_float16` policy when GPUs are detected, loads `.keras` files with `compile=False` on first request, and runs a dummy `(1, 224, 224, 3)` warmup pass.
 
-**Postprocessing** (`core/analysis/postprocessing.py`):
-- Adaptive watershed segmentation
-- Morphometric feature calculation (area, perimeter, circularity)
-- Entropy-based uncertainty quantification
-- Cell density and spatial distribution analysis
+For inference API details, see [core.inference](api/core/inference.md) and [API Reference](api/README.md).
 
-### 4. Model Management Layer
+### Memory and Session Management
 
-**Purpose**: Handles model loading, caching, and integrity verification.
+`core/memory/` contains four components:
 
-**Components**:
-- `core/models/manager.py`: Model lifecycle management
-  - Lazy loading (models load on first use)
-  - LRU cache (default: 2 models)
-  - SHA256 checksum verification
-  - Automatic model download (future feature)
+- `MemoryConfig` (`core/memory/config.py`) loads limits and thresholds from environment variables (`MemoryConfig.from_env`) and validates them (`validate`). Defaults are mirrored in `core/defaults.py` (`MemoryManagementDefaults`).
+- `MemoryMonitor` (`core/memory/monitor.py`) tracks process RSS/VMS via `psutil`, estimates Python heap size, queries TensorFlow GPU memory if present, runs a background monitoring thread, enforces pre-operation memory checks (`check_and_reject_if_insufficient`), triggers proactive GC (`check_and_trigger_proactive_gc`), and executes registered emergency cleanup callbacks inside `handle_oom`.
+- `SessionManager` (`core/memory/session_manager.py`) stores per-session dictionaries in a thread-safe `OrderedDict`, tracks last access timestamps, optionally PNG-compresses NumPy arrays and PIL images, selectively drops large objects on reset (`reset_session`), enforces total session memory limits, and runs a daemon `threading.Timer` every 5 minutes to purge inactive sessions.
+- `GarbageCollectionManager` (`core/memory/gc_manager.py`) configures Python GC generation thresholds (`low`, `moderate`, `high`) and collects with timing statistics (`collect_with_stats`).
 
-**Key Features**:
-- Memory-efficient model caching
-- Integrity checks prevent corrupted models
-- Thread-safe model access
-- Graceful handling of missing models
+For memory management APIs, see [core.memory](api/core/memory.md).
 
-### 5. Memory Management Layer
+### Configuration, Logging, and Monitoring
 
-**Purpose**: Monitors memory usage, manages sessions, and performs garbage collection to prevent out-of-memory errors.
+`config/settings.py` defines `Config`, `JSONFormatter`, `SecurityError`, `ModelIntegrityError`, and `ImageValidationError` (note that `core/exceptions.py` defines a separate `PathoAIException` hierarchy, including its own `ImageValidationError` and `ModelIntegrityError`).
 
-**Components**:
+`utils/audit_logger.py` exposes `AuditLogger` static methods writing to a non-propagating `"audit"` logger for upload, analysis start, analysis completion, and report download events.
 
-**Memory Monitor** (`core/memory/monitor.py`):
-- Real-time memory usage tracking
-- Warning thresholds (default: 85%)
-- Emergency cleanup triggers
-- Structured logging of memory events
+`utils/metrics.py` defines Prometheus counters, gauges, and histograms and starts a Flask HTTP server on port `9090` (`GET /metrics`) in a daemon thread.
 
-**Session Manager** (`core/memory/session_manager.py`):
-- Session data storage and retrieval
-- Automatic timeout-based cleanup
-- Memory usage estimation per session
-- Inactive session detection
+## End-to-End Request and Analysis Flow
 
-**Garbage Collection Manager** (`core/memory/gc_manager.py`):
-- Configurable aggressiveness levels (low, moderate, high)
-- Generation-based collection strategies
-- Collection statistics tracking
-- Proactive cleanup on memory pressure
+### Startup and Session Lifecycle
 
-**Memory Configuration** (`core/memory/config.py`):
-- Environment-based configuration
-- Default value management
-- Parameter validation
-- Backward compatibility
+When `app.py` (`main()`) runs:
 
-### 6. Infrastructure Layer
+1. `Config.setup_logging()` configures the root logger (console handler plus rotating `app.log`, `error.log`, and daily `audit.log` files if writable) and `Config.setup_sentry()` initializes Sentry if `SENTRY_DSN` is set.
+2. `start_metrics_server(port=9090)` starts the background Flask `/metrics` endpoint once per process.
+3. `render_css_cached()` injects dashboard CSS via `@st.cache_data`.
+4. `initialize_session()` assigns a `secrets.token_urlsafe(32)` session ID and timestamps, calls `initialize_memory_management()` to create module-level singletons (`_memory_config`, `_memory_monitor`, `_session_manager`, `ModelManager.get_instance`), registers `model_manager.clear_cache` and `_session_manager.cleanup_all_sessions` as emergency cleanup callbacks on `_memory_monitor`, and starts both the `MemoryMonitor` background thread and the `SessionManager` cleanup timer.
+5. `check_session_timeout()` compares inactivity against `Config.SESSION_TIMEOUT_SECONDS` (1800 seconds). Expired sessions call `_session_manager.reset_session`, clear `st.session_state`, and stop execution.
+6. `check_and_download_models()` verifies that `Config.CLS_MODEL_PATH` and `Config.SEG_MODEL_PATH` exist on disk (it does not download models). `get_inference_engine()` (`@st.cache_resource`) then initializes `InferenceEngine` backed by the `ModelManager` singleton.
 
-**Purpose**: Provides cross-cutting concerns like configuration, logging, monitoring, and auditing.
+### Validation, Preprocessing, and Execution
 
-**Components**:
-
-**Configuration** (`config/settings.py`):
-- Centralized settings management
-- Environment variable support
-- Security parameters (CORS, file size limits)
-- Model paths and checksums
-- Logging and Sentry configuration
-
-**Logging**:
-- Structured JSON logging (optional)
-- Multiple handlers (console, file, error, audit)
-- Log rotation (10MB per file, 5 backups)
-- PII scrubbing for Sentry events
-
-**Metrics** (`utils/metrics.py`):
-- Prometheus metrics export
-- Request counting
-- Inference duration tracking
-- Memory usage monitoring
-- Active session tracking
-- Model prediction counters
-
-**Audit Logger** (`utils/audit_logger.py`):
-- Compliance-focused event logging
-- Image upload tracking
-- Analysis start/complete events
-- Report download tracking
-- Separate audit log file
-
-## Data Flow
-
-### Classification Workflow
+`app.py` always runs both classification and segmentation for an uploaded image; there is no UI toggle to run one task without the other or to disable parallel execution manually.
 
 ```mermaid
 sequenceDiagram
     participant User
-    participant UI
-    participant App
-    participant Inference
-    participant Classifier
-    participant Model
+    participant Dashboard as ui/dashboard.py
+    participant App as app.py
+    participant Preproc as ImageValidator / ImageProcessor
+    participant Classifier as classifier.py
+    participant Segmenter as segmenter.py
+    participant Engine as InferenceEngine
+    participant ModelMgr as ModelManager
+    participant Postproc as Postprocessing
+    participant ReportGen as ReportGenerator
 
-    User->>UI: Upload image
-    UI->>App: Validate image
-    App->>App: Check memory
-    App->>Inference: Request classification
-    Inference->>Model: Load model (if not cached)
-    Inference->>Classifier: Preprocess image
-    Classifier->>Classifier: Macenko normalization
-    Classifier->>Classifier: Resize to 224x224
-    Classifier->>Model: Predict
-    Model-->>Classifier: Class probabilities
-    Classifier->>Classifier: Generate Grad-CAM
-    Classifier-->>Inference: Results + heatmap
-    Inference-->>App: Classification results
-    App->>App: Cleanup memory
-    App-->>UI: Display results
-    UI-->>User: Show prediction + heatmap
+    User->>Dashboard: Upload image and click start
+    Dashboard->>App: Trigger analysis flow
+    App->>Preproc: validate_image(uploaded_bytes)
+    App->>Preproc: preprocess_image (smart_resize, optional macenko_normalize)
+    App->>App: Memory check and proactive GC (85%)
+
+    alt Parallel execution succeeds (ThreadPoolExecutor, 30s timeout)
+        par Classification thread
+            App->>Classifier: predict_classification(proc_img, engine)
+            Classifier->>Engine: inference_context("classifier")
+            Engine->>ModelMgr: get_model("classifier")
+            ModelMgr-->>Engine: Loaded EfficientNetV2-S
+            Classifier->>Classifier: Resize 224x224 and predict
+            Engine->>Engine: _cleanup_tensorflow_session()
+            opt enable_gradcam is True
+                App->>ModelMgr: get_model("classifier")
+                App->>Classifier: generate_gradcam(tensor, class_idx, model)
+            end
+        and Segmentation thread
+            App->>Segmenter: predict_segmentation(proc_img, engine)
+            Segmenter->>Engine: inference_context("segmenter")
+            Engine->>ModelMgr: get_model("segmenter")
+            ModelMgr-->>Engine: Loaded CIA-Net
+            Segmenter->>Segmenter: Resize 224x224, scale /255, predict, upscale
+            Engine->>Engine: _cleanup_tensorflow_session()
+            App->>Postproc: adaptive_watershed(nuc_map, con_map)
+            App->>Postproc: calculate_entropy(nuc_map)
+        end
+    else Parallel timeout or runtime failure
+        App->>App: Fall back to run_sequential_analysis
+    end
+
+    App->>Postproc: calculate_morphometrics(mask)
+    App->>App: Convert pixels to microns using mpp
+    App->>Dashboard: render_classification_panel and render_segmentation_panel
+    Dashboard-->>User: Display diagnosis, heatmaps, masks, and charts
+
+    opt User generates and downloads PDF report
+        User->>App: Click PDF report button
+        App->>ReportGen: create_report(...)
+        ReportGen-->>App: PDF bytes
+        User->>App: Download report
+        App->>App: AuditLogger.log_report_download and cleanup_sensitive_data()
+    end
 ```
 
-### Segmentation Workflow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant UI
-    participant App
-    participant Inference
-    participant Segmenter
-    participant Postprocessor
-    participant Model
-
-    User->>UI: Upload image
-    UI->>App: Validate image
-    App->>App: Check memory
-    App->>Inference: Request segmentation
-    Inference->>Model: Load model (if not cached)
-    Inference->>Segmenter: Preprocess image
-    Segmenter->>Segmenter: Smart resize
-    Segmenter->>Model: Predict
-    Model-->>Segmenter: Probability maps
-    Segmenter->>Postprocessor: Apply watershed
-    Postprocessor->>Postprocessor: Calculate morphometrics
-    Postprocessor->>Postprocessor: Compute entropy
-    Postprocessor-->>Inference: Segmentation results
-    Inference-->>App: Masks + metrics
-    App->>App: Cleanup memory
-    App-->>UI: Display results
-    UI-->>User: Show masks + statistics
-```
-
-## Design Decisions
-
-### 1. Memory Management Strategy
-
-**Decision**: Implement proactive memory monitoring with automatic cleanup.
-
-**Rationale**:
-- Histopathology images can be very large (100+ megapixels)
-- Deep learning models consume significant memory (500MB+ per model)
-- Streamlit sessions persist in memory
-- Out-of-memory errors crash the application
-
-**Implementation**:
-- Real-time memory monitoring with configurable thresholds
-- Session-based memory tracking and cleanup
-- Automatic garbage collection after inference
-- LRU cache for models (evict least recently used)
-- Memory-mapped file loading for large images
-
-### 2. Modular Architecture
-
-**Decision**: Separate concerns into distinct modules with clear interfaces.
-
-**Rationale**:
-- Easier testing and maintenance
-- Reusable components
-- Clear dependency boundaries
-- Facilitates future extensions
-
-**Implementation**:
-- Core processing logic independent of UI
-- Inference engine abstracts model details
-- Memory management as a separate concern
-- Configuration centralized in one module
-
-### 3. Lazy Model Loading
-
-**Decision**: Load models on first use rather than at startup.
-
-**Rationale**:
-- Faster application startup
-- Reduced memory footprint when models not needed
-- Supports multiple models without loading all
-
-**Implementation**:
-- Models loaded on first inference request
-- LRU cache keeps recently used models in memory
-- Automatic eviction when cache is full
-
-### 4. Parallel vs Sequential Analysis
-
-**Decision**: Support both parallel and sequential execution modes.
-
-**Rationale**:
-- Parallel is faster but uses more memory
-- Sequential is safer for memory-constrained environments
-- Users can choose based on their needs
-
-**Implementation**:
-- Parallel mode uses `concurrent.futures.ThreadPoolExecutor`
-- Sequential mode runs classification then segmentation
-- Automatic fallback to sequential on parallel failure
-
-### 5. Grad-CAM for Interpretability
-
-**Decision**: Generate Grad-CAM heatmaps for all classifications.
-
-**Rationale**:
-- Pathologists need to understand model decisions
-- Heatmaps show which regions influenced the prediction
-- Builds trust in AI-assisted diagnosis
+### Processing Details
 
-**Implementation**:
-- Activation-based CAM using last convolutional layer
-- Heatmap overlay on original image
-- Color-coded intensity (red = high importance)
+`preprocess_image` (`@st.cache_data`) decodes raw bytes with `cv2.imdecode`, calls `ImageProcessor.smart_resize(img_rgb, max_dim=2048)` with `cv2.INTER_AREA`, and runs `ImageProcessor.macenko_normalize` when the sidebar checkbox `use_norm` is enabled. `macenko_normalize` downsamples to `Config.MACENKO_DOWNSAMPLE_MAX` (`1024`), converts RGB to optical density with `Io = 240`, filters pixels with all channels above `beta = 0.15`, runs eigendecomposition (`np.linalg.eigh`) on the OD covariance matrix, finds stain angle percentiles (`alpha = 1.0`), solves least-squares stain concentrations against the fixed reference matrix `HER`, reconstructs the normalized image, upscales back to the resized dimensions if downsampled, and triggers generation-0 GC. If fewer than 10 pixels pass the `beta` filter or an exception occurs, it returns the input image unchanged.
 
-### 6. Macenko Stain Normalization
+`predict_classification` resizes the image to `(224, 224)`, casts to `float32` without `/ 255.0` scaling, runs prediction, and increments `MODEL_PREDICTIONS`. When `enable_gradcam` is checked, `run_classification` acquires the classifier model again and calls `generate_gradcam`. That function locates the nested backbone layer (`efficientnet` or `resnet`) and target conv layer (`top_activation`, `top_conv`, `conv5_block3_out`, `post_swish`, or the last 4D output layer), extracts feature maps, and multiplies them by the final `Dense` layer weights for `class_idx` (weight-based CAM rather than `tf.GradientTape` gradients). If that fails, `_activation_based_cam` averages feature activations across channels; if that also fails or `enable_gradcam` is `False`, it returns zeros.
 
-**Decision**: Apply Macenko normalization to all input images.
+`predict_segmentation` resizes the image to `(224, 224)`, divides by `255.0`, runs CIA-Net to obtain nucleus and contour probability maps (`preds[0]`, `preds[1]`), computes `seg_confidence` as the mean nucleus probability where `nuc_prob > 0.5`, and resizes both maps back to `(w_orig, h_orig)`. `run_segmentation` then passes both maps to `adaptive_watershed`, which thresholds `pred_nuc > 0.4` and `pred_con > 0.3`, subtracts contours from nuclei, opens with a `3x3` kernel, computes `distance_transform_edt`, finds local maxima (`peak_local_max` with `5x5` footprint and `min_distance=5`), labels seed markers, and runs `skimage.segmentation.watershed(-distance, markers, mask=nuc_mask)`. `calculate_entropy` clips `nuc_map` to `[1e-7, 1 - 1e-7]` and computes binary Shannon entropy. In `_perform_analysis`, `calculate_morphometrics` extracts `regionprops` for cells with `area >= 30` and `perimeter > 0`, and `app.py` converts `Area` and `Perimeter` to microns using the sidebar `mpp` value (default `0.25`).
 
-**Rationale**:
-- Histopathology staining varies between labs
-- Normalization improves model consistency
-- Reduces domain shift effects
+## Memory Management and Cleanup
 
-**Implementation**:
-- SVD-based stain matrix estimation
-- Downsampling for faster computation
-- Fallback to original image on failure
+PathoAI uses four cleanup mechanisms across the request lifecycle:
 
-### 7. Adaptive Watershed Segmentation
+1. `ModelManager` maintains an LRU cache holding at most `model_cache_size` models (default `2`, configurable via `MODEL_CACHE_SIZE`). When full, loading another model pops the least recently used entry and calls `gc.collect()`. Before loading a model from disk, `ModelManager._load_model` checks for `1500.0` MB of available system RAM via `MemoryMonitor.check_memory_available`.
+2. `InferenceEngine` finishes every `inference_context`, `predict_with_cleanup`, or `predict_tiles` block with `_cleanup_tensorflow_session()`, clearing the Keras session, resetting the default graph, resetting GPU memory stats if available, and running `GarbageCollectionManager.collect_with_stats(generation=2)`.
+3. `MemoryMonitor` guards `_perform_analysis` before execution and on failure. `app.py` estimates `img_rgb.nbytes * 3 + 500` MB via `check_and_reject_if_insufficient` and triggers proactive generation-2 GC if process memory reaches `85.0%` (the default `MemoryConfig.memory_warning_threshold` is `90.0%`, while the sidebar warns at `> 80%`). `_perform_analysis` runs inside `with _memory_monitor.handle_oom("clinical_analysis"):`, which on `MemoryError` invokes `trigger_emergency_cleanup()` (calling `model_manager.clear_cache` and `_session_manager.cleanup_all_sessions`, then `gc.collect(2)`).
+4. `SessionManager` cleans up inactive sessions every 5 minutes in the background and supports selective cleanup (`reset_session`) on timeout. When the user downloads a PDF report, `on_report_download` writes an audit entry and calls `cleanup_sensitive_data()` to clear `uploaded_bytes`, `pdf_bytes`, and `analysis_results` in both `_session_manager` and `st.session_state`.
 
-**Decision**: Use adaptive watershed for nucleus separation.
+## Security, Observability, and Deployment
 
-**Rationale**:
-- Handles overlapping nuclei better than simple thresholding
-- Adapts to local image characteristics
-- Produces more accurate cell counts
+### Input Validation and Data Privacy
 
-**Implementation**:
-- Distance transform for seed detection
-- Marker-based watershed
-- Morphological operations for cleanup
+`ImageValidator.validate_image` enforces `Config.MAX_FILE_SIZE` (50 MB), PIL format verification (`img.verify()`), `Config.ALLOWED_FORMATS` (`PNG`, `JPEG`, `TIFF`), and `Config.MAX_PIXELS` (`10000 * 10000`, 100 megapixels). Calling `img.convert("RGB")` strips EXIF metadata before processing.
 
-### 8. Session-Based State Management
+`Config.ALLOWED_ORIGINS` defines a CORS origin list in `config/settings.py`. `Config._sentry_before_send` scrubs common patient PII keys (`patient_name`, `patient_id`, `ssn`, `dob`, `email`, etc.), redacts `request.data`, and deletes image payload keys (`image`, `uploaded_bytes`, `file_bytes`, etc.) before sending events to Sentry, while preserving `session_id`, `error_id`, and `request_id`.
 
-**Decision**: Use Streamlit session state for user data.
+### Model Files and Integrity Status
 
-**Rationale**:
-- Streamlit is stateless by default
-- Need to persist uploaded images and results
-- Session timeout prevents memory leaks
+`Config.CLS_MODEL_PATH` and `Config.SEG_MODEL_PATH` expect `models/efficientnetv2s_classification.keras` and `models/cianet_segmentation.keras`, and `Config.MODEL_CHECKSUMS` stores SHA256 hashes for those filenames. However, `ModelManager` currently checks only `os.path.exists(model_path)` and does not compute or verify SHA256 checksums at runtime. In addition, `Dockerfile` validates file existence and size (`> 1024` bytes to reject Git LFS pointers) against `models/effnetv2s_best.keras` and `models/cia_net_final_sota.keras`, which do not match the filenames in `Config`.
 
-**Implementation**:
-- Session ID generation on first access
-- Automatic cleanup after 30 minutes of inactivity
-- Memory usage tracking per session
+### Logging, Audit Trail, and Prometheus Metrics
 
-### 9. Prometheus Metrics
+`Config.setup_logging()` creates a console handler (level from `LOG_LEVEL`, default `INFO`), `app.log` (`DEBUG`, 10 MB x 5 rotations), and `error.log` (`ERROR`, 10 MB x 5 rotations) under `Config.LOG_DIR` (defaults to `/tmp/pathoai` when `/tmp` exists, otherwise `./logs`, falling back to `<BASE_DIR>/logs`). Setting `LOG_JSON_FORMAT=true` switches formatting to `JSONFormatter`.
 
-**Decision**: Export metrics in Prometheus format.
+`AuditLogger` writes `image_upload`, `analysis_start`, `analysis_complete`, and `report_download` events to the `"audit"` logger (`audit.log`, daily midnight rotation, 90-day retention).
 
-**Rationale**:
-- Industry-standard monitoring solution
-- Integrates with Grafana for visualization
-- Supports alerting on anomalies
+`utils/metrics.py` exposes `/metrics` on port `9090`. At runtime, `app.py` increments `pathoai_requests_total` (`REQUEST_COUNT`) and `pathoai_errors_total` (`ERROR_COUNT`), `classifier.py` increments `pathoai_predictions_total` (`MODEL_PREDICTIONS`), and the `/metrics` handler updates `pathoai_memory_bytes` (`MEMORY_USAGE`). `INFERENCE_DURATION` (`track_inference_time`) and `ACTIVE_SESSIONS` are defined in `utils/metrics.py` but are not wired into `app.py` or `InferenceEngine`.
 
-**Implementation**:
-- Metrics server on port 9090
-- Counters for requests and predictions
-- Histograms for inference duration
-- Gauges for memory and active sessions
+### Container Deployment
 
-### 10. Docker Deployment
+`Dockerfile` uses a two-stage `python:3.10-slim` build: the builder stage builds wheels from `requirements/base.txt` and `requirements/production.txt`, and the runtime stage installs those wheels, creates a non-root `pathoai` user (UID 1000), exposes port `7860`, checks `http://localhost:7860/_stcore/health`, and launches `streamlit run app.py --server.port=7860 --server.address=0.0.0.0`.
 
-**Decision**: Provide multi-stage Dockerfile for production.
+## Related Documentation
 
-**Rationale**:
-- Reproducible deployments
-- Isolated environment
-- Easy scaling with orchestration
-- Security through non-root user
-
-**Implementation**:
-- Builder stage for dependency compilation
-- Runtime stage with minimal image
-- Health checks for container orchestration
-- Model integrity validation at build time
-
-## Security Considerations
-
-### Input Validation
-
-- File size limits (50 MB)
-- Image dimension limits (100 megapixels)
-- Format whitelist (PNG, JPEG, TIFF)
-- CORS origin whitelist
-
-### Model Integrity
-
-- SHA256 checksum verification
-- Prevents loading corrupted or tampered models
-- Checksums stored in configuration
-
-### PII Protection
-
-- Sentry event scrubbing removes patient data
-- Audit logs use session IDs, not personal identifiers
-- No patient data stored on disk
-
-### Session Security
-
-- Automatic timeout after 30 minutes
-- Session data cleanup on expiration
-- No cross-session data leakage
-
-## Performance Characteristics
-
-### Inference Times (CPU)
-
-- Classification: 2-5 seconds
-- Segmentation: 5-10 seconds
-- Both (parallel): 6-12 seconds
-- Both (sequential): 7-15 seconds
-
-### Memory Usage
-
-- Base application: ~500 MB
-- Classification model: ~200 MB
-- Segmentation model: ~150 MB
-- Image processing: ~100-500 MB (depends on image size)
-- Peak usage: ~1.5 GB
-
-### Scalability
-
-- Single-user: Handles 1-2 concurrent analyses
-- Multi-user: Requires load balancing and session affinity
-- Horizontal scaling: Stateless design supports multiple instances
-- Vertical scaling: Benefits from more RAM and GPU
-
-## Future Enhancements
-
-### Planned Features
-
-1. **Multi-model ensemble**: Combine predictions from multiple models
-2. **Batch processing**: Analyze multiple images in one request
-3. **ROI selection**: Allow users to select regions of interest
-4. **Custom thresholds**: User-configurable segmentation thresholds
-5. **Export formats**: Support DICOM, OME-TIFF, and other medical formats
-6. **Database integration**: Store analysis history and results
-7. **User authentication**: Multi-user support with access control
-8. **Model versioning**: Track and compare model versions
-9. **Active learning**: Collect feedback for model improvement
-10. **GPU optimization**: Optimize for multi-GPU inference
-
-### Technical Debt
-
-1. **Test coverage**: Add comprehensive unit and integration tests
-2. **Type hints**: Complete type annotations for all modules
-3. **Documentation**: Add inline docstrings for all functions
-4. **Error handling**: Improve error messages and recovery
-5. **Configuration**: Move hardcoded values to configuration
-6. **Logging**: Standardize log levels and messages
-7. **Metrics**: Add more granular performance metrics
-8. **Security**: Implement rate limiting and authentication
-
----
-
-*For implementation details, see the [API Reference](api/README.md)*
+- [API Reference](api/README.md)
+- [core.inference](api/core/inference.md)
+- [core.analysis](api/core/analysis.md)
+- [core.memory](api/core/memory.md)
